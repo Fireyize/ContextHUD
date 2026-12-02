@@ -1,0 +1,9 @@
+Third-Party Notices & Acknowledgements
+
+T3Tokens is an independent, unofficial add-on for T3 Code and is not affiliated
+with or endorsed by Ping Labs / T3 Tools.
+
+The non-destructive Electron app.asar bootstrap shim pattern (renaming stock
+app.asar to _app.asar and loading runtime code fail-open from the user's home
+directory) is inspired by T3 Patcher (https://github.com/watdafawx/t3-patcher),
+licensed under the MIT License.

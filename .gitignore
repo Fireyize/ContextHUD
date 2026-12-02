@@ -1,0 +1,26 @@
+# Dependencies & builds
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local agent instructions & private notes
+AGENTS.md
+CLAUDE.md
+*.local.md
+.agents/
+.claude/
+
+# Secrets & local data dumps
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
