@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+
+import { DEFAULT_OVERLAY_SETTINGS } from "../src/shared/contract.js";
+import type { ThreadSnapshot } from "../src/telemetry/types.js";
+import { buildOverlayViewModel, getContextSeverity } from "../src/ui/model.js";
+import { parseActiveThreadRoute } from "../src/ui/route.js";
+
+describe("parseActiveThreadRoute", () => {
+  it("parses #/<env>/<thread> hashes and ignores reserved routes", () => {
+    expect(parseActiveThreadRoute({ hash: "#/env-local/thread-123", pathname: "/" })).toEqual({
+      environmentId: "env-local",
+      threadId: "thread-123",
+    });
+    expect(parseActiveThreadRoute({ hash: "#/settings/general", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "#/welcome/start", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "", pathname: "/env-1/thread-abc" })).toEqual({
+      environmentId: "env-1",
+      threadId: "thread-abc",
+    });
+  });
+});
+
+describe("buildOverlayViewModel", () => {
+  it("computes context severity thresholds and sorts active subagents first", () => {
+    expect(
+      getContextSeverity({ usedTokens: 75_000, maxTokens: 100_000, ratio: 0.75 }, DEFAULT_OVERLAY_SETTINGS),
+    ).toBe("warn");
+    expect(
+      getContextSeverity({ usedTokens: 90_000, maxTokens: 100_000, ratio: 0.9 }, DEFAULT_OVERLAY_SETTINGS),
+    ).toBe("critical");
+    expect(getContextSeverity(null, DEFAULT_OVERLAY_SETTINGS)).toBe("unknown");
+
+    const snapshot: ThreadSnapshot = {
+      threadId: "t-1",
+      title: "Refactor auth flow",
+      provider: "claudeAgent",
+      updatedAt: "2026-12-02T23:00:00Z",
+      parent: {
+        id: "t-1",
+        role: "parent",
+        title: "Refactor auth flow",
+        provider: "claudeAgent",
+        model: "claude-opus-4-6",
+        status: "running",
+        origin: null,
+        context: { usedTokens: 150_000, maxTokens: 200_000, ratio: 0.75 },
+        cumulative: {
+          totalTokens: 1_500_000,
+          inputTokens: 1_450_000,
+          uncachedInputTokens: 50_000,
+          cachedInputTokens: 1_300_000,
+          cacheCreationTokens: 100_000,
+          outputTokens: 50_000,
+          reasoningTokens: 0,
+          requestCount: 12,
+        },
+        source: "sqlite_turns",
+        startedAt: null,
+        completedAt: null,
+        updatedAt: null,
+      },
+      subagents: [
+        {
+          id: "sub-done",
+          role: "subagent",
+          title: "Finished researcher",
+          provider: "claudeAgent",
+          model: "claude-sonnet-4-6",
+          status: "completed",
+          origin: "provider_native",
+          context: null,
+          cumulative: null,
+          source: "unavailable",
+          startedAt: null,
+          completedAt: null,
+          updatedAt: null,
+        },
+        {
+          id: "sub-live",
+          role: "subagent",
+          title: "Active reviewer",
+          provider: "codex",
+          model: "gpt-5.4",
+          status: "running",
+          origin: "app_owned",
+          context: { usedTokens: 50_000, maxTokens: 200_000, ratio: 0.25 },
+          cumulative: {
+            totalTokens: 250_000,
+            inputTokens: 240_000,
+            uncachedInputTokens: 40_000,
+            cachedInputTokens: 200_000,
+            cacheCreationTokens: 0,
+            outputTokens: 10_000,
+            reasoningTokens: 4_000,
+            requestCount: 3,
+          },
+          source: "sqlite_turns",
+          startedAt: null,
+          completedAt: null,
+          updatedAt: null,
+        },
+      ],
+      totals: {
+        totalTokens: 1_750_000,
+        inputTokens: 1_690_000,
+        uncachedInputTokens: 90_000,
+        cachedInputTokens: 1_500_000,
+        cacheCreationTokens: 100_000,
+        outputTokens: 60_000,
+        reasoningTokens: 4_000,
+        requestCount: 15,
+      },
+      activeAgentCount: 2,
+      totalAgentCount: 3,
+    };
+
+    const vm = buildOverlayViewModel(snapshot, DEFAULT_OVERLAY_SETTINGS);
+    expect(vm.hasThread).toBe(true);
+    expect(vm.leadSeverity).toBe("warn");
+    expect(vm.leadContextLabel).toBe("75%");
+    expect(vm.totalTokensLabel).toBe("1.75M");
+    expect(vm.agentsBadge).toBe("2 active · 3");
+    expect(vm.subagents[0]?.id).toBe("sub-live");
+    expect(vm.subagents[1]?.id).toBe("sub-done");
+    expect(vm.subagents[1]?.contextLabel).toBe("—");
+    expect(vm.subagents[1]?.cumulativeLabel).toBe("—");
+  });
+});

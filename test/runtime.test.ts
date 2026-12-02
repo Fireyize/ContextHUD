@@ -1,0 +1,136 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { createPreloadBridge, shouldExposeBridge, type IpcRendererLike } from "../src/runtime/preload.js";
+import {
+  injectUiScriptIntoHtml,
+  installProtocolHook,
+  type ProtocolHandler,
+  type ProtocolLike,
+} from "../src/runtime/protocolHook.js";
+import { normalizeSettings, SettingsStore } from "../src/runtime/settingsStore.js";
+import { generateShimSource } from "../src/runtime/shim.js";
+import { IPC_CHANNELS } from "../src/shared/contract.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tokens-rt-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("protocolHook", () => {
+  it("injects ui.js script once before </body> without duplicating", () => {
+    const html = "<html><body><div id='root'></div></body></html>";
+    const once = injectUiScriptIntoHtml(html, "t3code");
+    expect(once).toContain('<script defer src="t3code://app/__t3tokens/ui.js"></script>');
+    expect(once.indexOf("__t3tokens/ui.js")).toBeLessThan(once.indexOf("</body>"));
+
+    const twice = injectUiScriptIntoHtml(once, "t3code");
+    expect(twice).toBe(once);
+  });
+
+  it("serves virtual ui.js and injects into HTML responses while leaving JS assets untouched", async () => {
+    const dir = makeTempDir();
+    const uiPath = path.join(dir, "ui.js");
+    fs.writeFileSync(uiPath, "window.__testUi = 42;", "utf8");
+
+    let registeredHandler: ProtocolHandler | null = null;
+    const protocol: ProtocolLike = {
+      handle(_scheme, handler) {
+        registeredHandler = handler;
+      },
+    };
+
+    installProtocolHook(protocol, { uiScriptPath: uiPath });
+    protocol.handle("t3code", async (req) => {
+      if (req.url.endsWith("/index.html")) {
+        return new Response("<html><body>hi</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8", "content-length": "26" },
+        });
+      }
+      return new Response("console.log('asset');", {
+        status: 200,
+        headers: { "content-type": "text/javascript" },
+      });
+    });
+
+    expect(registeredHandler).not.toBeNull();
+    const uiRes = await registeredHandler!(new Request("t3code://app/__t3tokens/ui.js"));
+    expect(uiRes.status).toBe(200);
+    expect(await uiRes.text()).toBe("window.__testUi = 42;");
+
+    const htmlRes = await registeredHandler!(new Request("t3code://app/index.html"));
+    expect(htmlRes.headers.get("content-length")).toBeNull();
+    expect(await htmlRes.text()).toContain("t3code://app/__t3tokens/ui.js");
+
+    const jsRes = await registeredHandler!(new Request("t3code://app/assets/main.js"));
+    expect(await jsRes.text()).toBe("console.log('asset');");
+  });
+});
+
+describe("preload bridge", () => {
+  it("exposes only on t3code://app main frames", () => {
+    expect(shouldExposeBridge({ protocol: "t3code:", host: "app" }, true)).toBe(true);
+    expect(shouldExposeBridge({ protocol: "t3code-dev:", host: "app" }, undefined)).toBe(true);
+    expect(shouldExposeBridge({ protocol: "t3code:", host: "app" }, false)).toBe(false);
+    expect(shouldExposeBridge({ protocol: "https:", host: "example.com" }, true)).toBe(false);
+  });
+
+  it("forwards allowlisted channels and strips raw IPC event objects", async () => {
+    const listeners = new Map<string, (event: unknown, payload: unknown) => void>();
+    const ipc: IpcRendererLike = {
+      invoke: vi.fn(async () => ({ ok: true })),
+      on: vi.fn((ch, fn) => {
+        listeners.set(ch, fn);
+      }),
+      removeListener: vi.fn((ch) => {
+        listeners.delete(ch);
+      }),
+    };
+
+    const bridge = createPreloadBridge(ipc);
+    await bridge.getSnapshot("thread-1");
+    expect(ipc.invoke).toHaveBeenCalledWith(IPC_CHANNELS.getSnapshot, "thread-1");
+
+    const received: unknown[] = [];
+    const unsubscribe = bridge.onSnapshotUpdate((evt) => received.push(evt));
+    listeners.get(IPC_CHANNELS.snapshotUpdate)?.({ sender: "secret" }, { threadId: "t1", snapshot: null });
+    expect(received).toEqual([{ threadId: "t1", snapshot: null }]);
+
+    unsubscribe();
+    expect(ipc.removeListener).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SettingsStore and shim", () => {
+  it("clamps thresholds and persists settings cleanly", () => {
+    const dir = makeTempDir();
+    const store = new SettingsStore(path.join(dir, "settings.json"));
+    const updated = store.update({ corner: "top-left", warnThreshold: 0.9, criticalThreshold: 0.5 });
+    expect(updated.corner).toBe("top-left");
+    expect(updated.warnThreshold).toBe(0.9);
+    expect(updated.criticalThreshold).toBe(0.95);
+
+    const reloaded = new SettingsStore(path.join(dir, "settings.json"));
+    expect(reloaded.get()).toEqual(updated);
+    expect(normalizeSettings({ corner: "invalid" as never }).corner).toBe("bottom-right");
+  });
+
+  it("generates a fail-open shim that always requires _app.asar", () => {
+    const source = generateShimSource();
+    expect(source).toContain("T3TOKENS_DISABLE");
+    expect(source).toContain("runtime.log");
+    expect(source).toContain("require(path.join(process.resourcesPath, '_app.asar'))");
+  });
+});

@@ -1,0 +1,186 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  disableT3Tokens,
+  enableT3Tokens,
+  getInstallStatus,
+  installT3Tokens,
+  isT3TokensShimAsar,
+  listAsarFiles,
+  packAsar,
+  readAsarFile,
+  readAsarPackageJson,
+  rollbackT3Tokens,
+  runDoctor,
+  uninstallT3Tokens,
+} from "../src/installer/index.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tokens-inst-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function createFakeT3Install(root: string, version = "0.1.13"): {
+  readonly appDir: string;
+  readonly resourcesDir: string;
+  readonly runtimeSourceDir: string;
+  readonly env: NodeJS.ProcessEnv;
+} {
+  const appDir = path.join(root, "t3code");
+  const resourcesDir = path.join(appDir, "resources");
+  const unpackedDir = path.join(resourcesDir, "app.asar.unpacked");
+  fs.mkdirSync(unpackedDir, { recursive: true });
+  fs.writeFileSync(path.join(unpackedDir, "native.node"), "dummy");
+
+  packAsar(
+    new Map([
+      [
+        "package.json",
+        Buffer.from(
+          JSON.stringify({
+            name: "t3code",
+            version,
+            t3codeCommitHash: "abc1234",
+            main: "apps/desktop/dist-electron/boot.cjs",
+          }),
+          "utf8",
+        ),
+      ],
+      ["boot.cjs", Buffer.from("module.exports = 'stock';\n", "utf8")],
+    ]),
+    path.join(resourcesDir, "app.asar"),
+  );
+
+  const runtimeSourceDir = path.join(root, "dist-runtime");
+  fs.mkdirSync(runtimeSourceDir, { recursive: true });
+  fs.writeFileSync(path.join(runtimeSourceDir, "main.cjs"), "// main\n", "utf8");
+  fs.writeFileSync(path.join(runtimeSourceDir, "preload.cjs"), "// preload\n", "utf8");
+  fs.writeFileSync(path.join(runtimeSourceDir, "ui.js"), "// ui\n", "utf8");
+
+  const t3Home = path.join(root, "t3-home");
+  fs.mkdirSync(path.join(t3Home, "userdata"), { recursive: true });
+  fs.writeFileSync(path.join(t3Home, "userdata", "statev2.sqlite"), "");
+
+  const tokensHome = path.join(root, "t3tokens-home");
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    T3_HOME: t3Home,
+    T3TOKENS_HOME: tokensHome,
+  };
+
+  return { appDir, resourcesDir, runtimeSourceDir, env };
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("ASAR packer and reader", () => {
+  it("packs and reads back files with exact byte contents", () => {
+    const dir = makeTempDir();
+    const asarPath = path.join(dir, "test.asar");
+    packAsar(
+      new Map([
+        ["package.json", Buffer.from('{"name":"demo","main":"index.js"}\n', "utf8")],
+        ["index.js", Buffer.from("console.log('ok');\n", "utf8")],
+      ]),
+      asarPath,
+    );
+
+    expect(listAsarFiles(asarPath).sort()).toEqual(["index.js", "package.json"]);
+    expect(readAsarPackageJson(asarPath)).toEqual({ name: "demo", main: "index.js" });
+    expect(readAsarFile(asarPath, "index.js")?.toString("utf8")).toBe("console.log('ok');\n");
+  });
+});
+
+describe("installer lifecycle", () => {
+  it("installs, idempotently updates, disables, recovers from T3 update, rolls back, and uninstalls cleanly", async () => {
+    const root = makeTempDir();
+    const fake = createFakeT3Install(root, "0.1.13");
+
+    // 1. Fresh install
+    const first = installT3Tokens({
+      appDir: fake.appDir,
+      runtimeSourceDir: fake.runtimeSourceDir,
+      env: fake.env,
+    });
+    expect(first.action).toBe("installed");
+    expect(first.shimSwapped).toBe(true);
+    expect(isT3TokensShimAsar(path.join(fake.resourcesDir, "app.asar"))).toBe(true);
+    expect(fs.existsSync(path.join(fake.resourcesDir, "_app.asar"))).toBe(true);
+    expect(fs.existsSync(path.join(fake.resourcesDir, "_app.asar.unpacked"))).toBe(true);
+
+    // 2. Idempotent re-install does not swap identical shim
+    const second = installT3Tokens({
+      appDir: fake.appDir,
+      runtimeSourceDir: fake.runtimeSourceDir,
+      env: fake.env,
+      preserveDisabled: true,
+    });
+    expect(second.action).toBe("updated");
+    expect(second.shimSwapped).toBe(false);
+
+    // 3. Doctor passes
+    const doctor = await runDoctor({ appDir: fake.appDir, env: fake.env });
+    expect(doctor.ok).toBe(true);
+
+    // 4. Disable / enable toggles safe-mode flag without removing shim
+    disableT3Tokens(fake.env);
+    expect(getInstallStatus({ appDir: fake.appDir, env: fake.env }).state).toBe("disabled");
+    enableT3Tokens(fake.env);
+    expect(getInstallStatus({ appDir: fake.appDir, env: fake.env }).state).toBe("installed");
+
+    // 5. Simulate T3 Code auto-update overwriting app.asar with stock 0.1.14
+    packAsar(
+      new Map([
+        [
+          "package.json",
+          Buffer.from(
+            JSON.stringify({ name: "t3code", version: "0.1.14", main: "boot.cjs" }),
+            "utf8",
+          ),
+        ],
+      ]),
+      path.join(fake.resourcesDir, "app.asar"),
+    );
+    expect(getInstallStatus({ appDir: fake.appDir, env: fake.env }).state).toBe(
+      "overwritten_by_t3_update",
+    );
+
+    // Re-install picks up 0.1.14 cleanly
+    const reapplied = installT3Tokens({
+      appDir: fake.appDir,
+      runtimeSourceDir: fake.runtimeSourceDir,
+      env: fake.env,
+    });
+    expect(reapplied.action).toBe("installed");
+    expect(reapplied.t3Version).toBe("0.1.14");
+
+    // 6. Rollback restores stock 0.1.14 app.asar
+    rollbackT3Tokens({ appDir: fake.appDir, env: fake.env });
+    expect(isT3TokensShimAsar(path.join(fake.resourcesDir, "app.asar"))).toBe(false);
+    expect(readAsarPackageJson(path.join(fake.resourcesDir, "app.asar"))?.["version"]).toBe("0.1.14");
+    expect(fs.existsSync(path.join(fake.resourcesDir, "_app.asar"))).toBe(false);
+    expect(fs.existsSync(path.join(fake.resourcesDir, "_app.asar.unpacked"))).toBe(false);
+    expect(fs.existsSync(path.join(fake.resourcesDir, "app.asar.unpacked", "native.node"))).toBe(true);
+
+    // 7. Reinstall then full uninstall removes runtime files too
+    installT3Tokens({
+      appDir: fake.appDir,
+      runtimeSourceDir: fake.runtimeSourceDir,
+      env: fake.env,
+    });
+    uninstallT3Tokens({ appDir: fake.appDir, env: fake.env });
+    const afterUninstall = getInstallStatus({ appDir: fake.appDir, env: fake.env });
+    expect(afterUninstall.state).toBe("not_installed");
+    expect(afterUninstall.runtimeReady).toBe(false);
+  });
+});
