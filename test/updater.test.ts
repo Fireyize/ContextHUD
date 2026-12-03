@@ -4,6 +4,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { detectWindowsT3Executable, scheduleDeferredInstall } from "../src/installer/deferred.js";
+import { startMainRuntime } from "../src/runtime/main.js";
+import { IPC_CHANNELS, type UpdateStatus } from "../src/shared/contract.js";
 import {
   buildReleaseManifest,
   checkForUpdate,
@@ -156,6 +158,265 @@ describe("release manifest and updater", () => {
     ).rejects.toThrow(/size mismatch|sha-256 mismatch/i);
 
     expect(fs.readFileSync(path.join(runtimeDir, "ui.js"), "utf8")).toBe("// original intact");
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("defaults omitted minPreloadVersion to 1 for backward compatibility", () => {
+    const tmp = makeTempDir("contexthud-upd-compat-");
+    for (const name of ["main.cjs", "preload.cjs", "ui.js"]) {
+      fs.writeFileSync(path.join(tmp, name), `// ${name}`);
+    }
+    const { manifest } = buildReleaseManifest({ version: "0.1.1", runtimeDir: tmp });
+    const legacyRaw = { ...manifest } as Record<string, unknown>;
+    delete legacyRaw["minPreloadVersion"];
+    expect(validateReleaseManifest(legacyRaw).minPreloadVersion).toBe(1);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+});
+
+describe("live hot-reload runtime updates", () => {
+  function createMockElectron() {
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    const quitListeners = new Set<() => void>();
+    let protocolWrapCount = 0;
+    let preloadRegisterCount = 0;
+
+    const protocol = {
+      handle(_scheme: string, _handler: (req: Request) => Promise<Response> | Response) {
+        protocolWrapCount += 1;
+      },
+    };
+
+    const electron = {
+      app: {
+        isReady: () => true,
+        whenReady: () => Promise.resolve(),
+        on: (event: string, listener: () => void) => {
+          if (event === "before-quit") quitListeners.add(listener);
+        },
+        removeListener: (event: string, listener: () => void) => {
+          if (event === "before-quit") quitListeners.delete(listener);
+        },
+      },
+      protocol,
+      session: {
+        defaultSession: {
+          registerPreloadScript: () => {
+            preloadRegisterCount += 1;
+            return "preload-1";
+          },
+        },
+      },
+      ipcMain: {
+        handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => {
+          if (handlers.has(channel)) {
+            throw new Error(`Attempted to register a second handler for '${channel}'`);
+          }
+          handlers.set(channel, listener);
+        },
+        removeHandler: (channel: string) => {
+          handlers.delete(channel);
+        },
+      },
+    };
+
+    const makeWindow = (id: number) => {
+      const sent: Array<{ channel: string; payload: unknown }> = [];
+      const wc = {
+        id,
+        isDestroyed: () => false,
+        send: (channel: string, payload: unknown) => {
+          sent.push({ channel, payload });
+        },
+        once: () => {},
+      };
+      const event = { sender: wc, senderFrame: { url: "t3code://app/chat" } };
+      return { wc, event, sent };
+    };
+
+    return {
+      electron,
+      handlers,
+      quitListeners,
+      makeWindow,
+      getPreloadRegisterCount: () => preloadRegisterCount,
+      getProtocolWrapCount: () => protocolWrapCount,
+    };
+  }
+
+  it("hot-reloads main runtime in place and notifies all open windows without restarting", async () => {
+    const tmp = makeTempDir("contexthud-hot-");
+    const builtDir = path.join(tmp, "built");
+    const homeDir = path.join(tmp, "home");
+    const runtimeDir = path.join(homeDir, "runtime");
+    fs.mkdirSync(builtDir, { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+
+    for (const name of ["main.cjs", "preload.cjs", "ui.js"]) {
+      fs.writeFileSync(path.join(runtimeDir, name), `// v0.1.0 ${name}`);
+      fs.writeFileSync(path.join(builtDir, name), `// v0.1.1 ${name}`);
+    }
+
+    const { manifest } = buildReleaseManifest({
+      version: "0.1.1",
+      runtimeDir: builtDir,
+      minShimVersion: 1,
+      minPreloadVersion: 1,
+    });
+
+    const mock = createMockElectron();
+    const env = { ...process.env, CONTEXTHUD_HOME: homeDir, CONTEXTHUD_NO_UPDATE_CHECK: "1" };
+    let reloadCalls = 0;
+
+    startMainRuntime(mock.electron, env, {
+      currentVersion: "0.1.0",
+      checkForUpdateImpl: async () => ({
+        manifest,
+        status: {
+          phase: "available",
+          currentVersion: "0.1.0",
+          latestVersion: "0.1.1",
+          releaseUrl: manifest.releaseUrl,
+          notes: null,
+          checkedAt: Date.now(),
+          error: null,
+          minShimVersion: 1,
+        },
+      }),
+      downloadAndStageUpdateImpl: async () => ({
+        version: "0.1.1",
+        runtimeDir,
+        backupDir: path.join(homeDir, "runtime.prev"),
+        filesUpdated: ["main.cjs", "preload.cjs", "ui.js"],
+      }),
+      reloadMainImpl: () => {
+        reloadCalls += 1;
+        // Simulate the newly loaded main.cjs (v0.1.1) booting into the same Electron process.
+        startMainRuntime(mock.electron, env, { currentVersion: "0.1.1" });
+      },
+    });
+
+    const win1 = mock.makeWindow(1);
+    const win2 = mock.makeWindow(2);
+    // Register both windows as update listeners.
+    mock.handlers.get(IPC_CHANNELS.getUpdateStatus)!(win1.event);
+    mock.handlers.get(IPC_CHANNELS.getUpdateStatus)!(win2.event);
+
+    const applied = (await mock.handlers.get(IPC_CHANNELS.applyUpdate)!(win1.event)) as UpdateStatus;
+    expect(reloadCalls).toBe(1);
+    expect(applied.phase).toBe("updated");
+    expect(applied.currentVersion).toBe("0.1.1");
+    expect(applied.hotReloadToken).toBeTruthy();
+
+    // Both windows received the live hot-reload notification with matching token.
+    const win1Updated = win1.sent.find((m) => (m.payload as UpdateStatus).phase === "updated");
+    const win2Updated = win2.sent.find((m) => (m.payload as UpdateStatus).phase === "updated");
+    expect((win1Updated?.payload as UpdateStatus)?.hotReloadToken).toBe(applied.hotReloadToken);
+    expect((win2Updated?.payload as UpdateStatus)?.hotReloadToken).toBe(applied.hotReloadToken);
+
+    // Preload registration and before-quit listener did not duplicate across hot-reload.
+    expect(mock.getPreloadRegisterCount()).toBe(1);
+    expect(mock.quitListeners.size).toBe(1);
+
+    // The newly mounted v0.1.1 IPC handler responds with the updated version.
+    const liveStatus = mock.handlers.get(IPC_CHANNELS.getUpdateStatus)!(win1.event) as UpdateStatus;
+    expect(liveStatus.phase).toBe("updated");
+    expect(liveStatus.currentVersion).toBe("0.1.1");
+
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("falls back to staged restart when release requires a newer preload or reload throws", async () => {
+    const tmp = makeTempDir("contexthud-hot-fb-");
+    const builtDir = path.join(tmp, "built");
+    const homeDir = path.join(tmp, "home");
+    const runtimeDir = path.join(homeDir, "runtime");
+    fs.mkdirSync(builtDir, { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    for (const name of ["main.cjs", "preload.cjs", "ui.js"]) {
+      fs.writeFileSync(path.join(runtimeDir, name), `// ${name}`);
+      fs.writeFileSync(path.join(builtDir, name), `// new ${name}`);
+    }
+
+    // Case 1: minPreloadVersion > running preload version
+    const { manifest: preloadBump } = buildReleaseManifest({
+      version: "0.2.0",
+      runtimeDir: builtDir,
+      minPreloadVersion: 2,
+    });
+    const mock1 = createMockElectron();
+    const env = { ...process.env, CONTEXTHUD_HOME: homeDir, CONTEXTHUD_NO_UPDATE_CHECK: "1" };
+    let reloadAttempted = false;
+
+    startMainRuntime(mock1.electron, env, {
+      currentVersion: "0.1.0",
+      checkForUpdateImpl: async () => ({
+        manifest: preloadBump,
+        status: {
+          phase: "available",
+          currentVersion: "0.1.0",
+          latestVersion: "0.2.0",
+          releaseUrl: preloadBump.releaseUrl,
+          notes: null,
+          checkedAt: Date.now(),
+          error: null,
+          minShimVersion: 1,
+        },
+      }),
+      downloadAndStageUpdateImpl: async () => ({
+        version: "0.2.0",
+        runtimeDir,
+        backupDir: path.join(homeDir, "runtime.prev"),
+        filesUpdated: ["main.cjs", "preload.cjs", "ui.js"],
+      }),
+      reloadMainImpl: () => {
+        reloadAttempted = true;
+      },
+    });
+
+    const w1 = mock1.makeWindow(1);
+    const res1 = (await mock1.handlers.get(IPC_CHANNELS.applyUpdate)!(w1.event)) as UpdateStatus;
+    expect(reloadAttempted).toBe(false);
+    expect(res1.phase).toBe("staged");
+
+    // Case 2: reloadMainImpl throws -> falls back to staged without losing IPC handlers
+    const { manifest: compatible } = buildReleaseManifest({
+      version: "0.1.2",
+      runtimeDir: builtDir,
+      minPreloadVersion: 1,
+    });
+    const mock2 = createMockElectron();
+    startMainRuntime(mock2.electron, env, {
+      currentVersion: "0.1.0",
+      checkForUpdateImpl: async () => ({
+        manifest: compatible,
+        status: {
+          phase: "available",
+          currentVersion: "0.1.0",
+          latestVersion: "0.1.2",
+          releaseUrl: compatible.releaseUrl,
+          notes: null,
+          checkedAt: Date.now(),
+          error: null,
+          minShimVersion: 1,
+        },
+      }),
+      downloadAndStageUpdateImpl: async () => ({
+        version: "0.1.2",
+        runtimeDir,
+        backupDir: path.join(homeDir, "runtime.prev"),
+        filesUpdated: ["main.cjs", "preload.cjs", "ui.js"],
+      }),
+      reloadMainImpl: () => {
+        throw new Error("simulated syntax error in new main.cjs");
+      },
+    });
+
+    const w2 = mock2.makeWindow(2);
+    const res2 = (await mock2.handlers.get(IPC_CHANNELS.applyUpdate)!(w2.event)) as UpdateStatus;
+    expect(res2.phase).toBe("staged");
+    expect((mock2.handlers.get(IPC_CHANNELS.getUpdateStatus)!(w2.event) as UpdateStatus).phase).toBe("staged");
+
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 });

@@ -11,6 +11,7 @@ const contractSrc = fs.readFileSync(path.join(rootDir, "src", "shared", "contrac
 
 const versionMatch = /CONTEXTHUD_VERSION\s*=\s*"([^"]+)"/.exec(contractSrc);
 const shimMatch = /CONTEXTHUD_SHIM_VERSION\s*=\s*(\d+)/.exec(contractSrc);
+const preloadMatch = /CONTEXTHUD_PRELOAD_VERSION\s*=\s*(\d+)/.exec(contractSrc);
 const repoMatch = /CONTEXTHUD_REPO\s*=\s*"([^"]+)"/.exec(contractSrc);
 
 const version = String(pkg.version || "").trim();
@@ -24,6 +25,7 @@ if (!versionMatch || versionMatch[1] !== version) {
 }
 
 const minShimVersion = shimMatch ? Number(shimMatch[1]) : 1;
+const minPreloadVersion = preloadMatch ? Number(preloadMatch[1]) : 1;
 const repo = repoMatch ? repoMatch[1] : "Fireyize/ContextHUD";
 const tag = `v${version}`;
 const runtimeFiles = ["main.cjs", "preload.cjs", "ui.js"];
@@ -72,6 +74,7 @@ const manifest = {
   version,
   releasedAt: new Date().toISOString(),
   minShimVersion,
+  minPreloadVersion,
   releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
   notes: releaseNotes,
   files,

@@ -2,6 +2,7 @@ import type { ThreadSnapshot } from "../telemetry/types.js";
 
 export const CONTEXTHUD_VERSION = "0.1.0";
 export const CONTEXTHUD_SHIM_VERSION = 1;
+export const CONTEXTHUD_PRELOAD_VERSION = 1;
 export const CONTEXTHUD_REPO = "Fireyize/ContextHUD";
 export const DEFAULT_UPDATE_MANIFEST_URL = `https://github.com/${CONTEXTHUD_REPO}/releases/latest/download/manifest.json`;
 
@@ -101,6 +102,7 @@ export type UpdatePhase =
   | "available"
   | "downloading"
   | "staged"
+  | "updated"
   | "shim_required"
   | "error";
 
@@ -113,6 +115,7 @@ export interface UpdateStatus {
   readonly checkedAt: number | null;
   readonly error: string | null;
   readonly minShimVersion: number | null;
+  readonly hotReloadToken?: string | null;
 }
 
 export interface ContextHudBridge {
