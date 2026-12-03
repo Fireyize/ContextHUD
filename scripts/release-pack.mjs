@@ -65,17 +65,24 @@ for (const name of runtimeFiles) {
   checksumLines.push(`${sha256}  ${name}`);
 }
 
+const releaseNotes = extractChangelogNotes(version);
+
 const manifest = {
   schemaVersion: 1,
   version,
   releasedAt: new Date().toISOString(),
   minShimVersion,
   releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
-  notes: extractChangelogNotes(version),
+  notes: releaseNotes,
   files,
 };
 
 fs.writeFileSync(path.join(releaseDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 fs.writeFileSync(path.join(releaseDir, "SHA256SUMS.txt"), `${checksumLines.join("\n")}\n`, "utf8");
+fs.writeFileSync(
+  path.join(releaseDir, "RELEASE_NOTES.md"),
+  `${releaseNotes || `Release ${tag}.`}\n`,
+  "utf8",
+);
 
 console.log(`Packed ContextHUD ${tag} release assets into ${releaseDir}`);

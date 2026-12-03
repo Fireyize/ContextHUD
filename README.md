@@ -20,23 +20,13 @@
 
 When you run long threads and parallel subagents in T3 Code, it is hard to tell how close you are to auto-compaction, whether your prompt cache is still warm, or how much context background subagents are burning without cluttering chat with `/context`. ContextHUD is an unofficial, non-destructive HUD overlay and CLI that reads local T3 Code SQLite state and provider transcripts to give you live, accurate context and token visibility right above the composer.
 
-## Features
-
-- **Auto-compact aware context bar.** Detects your real compaction limit from Claude settings/environment variables and Codex config so 100% on the bar reflects when compaction actually triggers, with optional manual caps (`200k`, `400k`, `500k`, `1M`).
-- **Smart Cache warmth and timer.** Reads exact 5-minute and 1-hour ephemeral cache TTLs from Claude transcripts and learns empirical cache windows for Codex and Antigravity from consecutive turns, displayed as a warm, warming, cooling, or cold pill or bar.
-- **Live subagents side dock.** Tracks running and completed subagents across Claude, Codex, Antigravity, and OpenCode—even across mid-thread provider handoffs—with expandable uncached, cached, cache-create, and output token breakdowns.
-- **Customizable composer or corner placement.** Docks cleanly above the T3 Code composer or floats in any screen corner with configurable bar height, toggles, and a one-click `/compact` shortcut, isolated in a Shadow DOM without mutating T3 Code's React tree.
-- **Resets cleanly on `/clear` and compaction.** Detects conversation resets and clears stale occupancy immediately while preserving cumulative thread token totals across the session.
-- **Non-destructive install and verified manual updates.** Uses a fail-open Electron bootstrap shim that keeps T3 Code's stock `app.asar` intact as `_app.asar`, finishes Windows installs cleanly on close, and includes a SHA-256 verified manual Update button in HUD settings (never auto-updates in the background).
-- **Read-only CLI inspector.** Query recent threads, active subagents, or JSON telemetry snapshots straight from your terminal with `contexthud inspect` without installing the overlay.
-
 ## Quick start
 
 Requires **Node.js 22.5+**, **pnpm**, and **T3 Code Desktop** (Windows, macOS, or Linux).
 
-### Install with an AI agent
+### Install with an AI agent (recommended)
 
-Copy this prompt into T3 Code or any coding agent:
+Paste this prompt into T3 Code or any coding agent:
 
 ```text
 Install ContextHUD from https://github.com/Fireyize/ContextHUD into my
@@ -57,28 +47,38 @@ pnpm build
 node dist/cli/index.js install
 ```
 
-Restart T3 Code to load the overlay, or try the read-only telemetry inspector first:
+Restart T3 Code to load the overlay.
+
+<details>
+<summary>CLI commands (inspect, status, updates, rollback)</summary>
 
 ```bash
-node dist/cli/index.js inspect --subagents
+node dist/cli/index.js inspect --subagents  # Read-only telemetry inspector (no install required)
+node dist/cli/index.js status               # Check install state, T3 version, and shim health
+node dist/cli/index.js doctor               # Run environment and telemetry diagnostics
+node dist/cli/index.js check-update         # Check GitHub Releases without modifying files
+node dist/cli/index.js update --remote      # Download, verify SHA-256, and stage latest release
+node dist/cli/index.js update               # Re-stage local runtime files after rebuilding
+node dist/cli/index.js disable              # Safe-mode pause without touching app.asar
+node dist/cli/index.js enable               # Re-enable after safe-mode pause
+node dist/cli/index.js rollback             # Restore stock app.asar immediately
+node dist/cli/index.js uninstall            # Restore stock app.asar and remove ContextHUD runtime
 ```
 
-Useful lifecycle commands:
+</details>
 
-```bash
-node dist/cli/index.js status          # Check install state, T3 version, and shim health
-node dist/cli/index.js doctor          # Run environment and telemetry diagnostics
-node dist/cli/index.js check-update    # Check GitHub Releases without modifying files
-node dist/cli/index.js update --remote # Download, verify SHA-256, and stage latest release
-node dist/cli/index.js update          # Re-stage local runtime files after rebuilding
-node dist/cli/index.js disable         # Safe-mode pause without touching app.asar
-node dist/cli/index.js enable          # Re-enable after safe-mode pause
-node dist/cli/index.js rollback        # Restore stock app.asar immediately
-node dist/cli/index.js uninstall       # Restore stock app.asar and remove ContextHUD runtime
-```
+## Features
 
-See [NOTICE](NOTICE) for third-party acknowledgements and [LICENSE](LICENSE) for MIT license terms.
+- **Auto-compact aware context bar.** Detects your real compaction limit from Claude settings/environment variables and Codex config so 100% on the bar reflects when compaction actually triggers, with optional manual caps (`200k`, `400k`, `500k`, `1M`).
+- **Smart Cache warmth and timer.** Reads exact 5-minute and 1-hour ephemeral cache TTLs from Claude transcripts and learns empirical cache windows for Codex and Antigravity from consecutive turns, displayed as a warm, warming, cooling, or cold pill or bar.
+- **Live subagents side dock.** Tracks running and completed subagents across Claude, Codex, Antigravity, and OpenCode—even across mid-thread provider handoffs—with expandable uncached, cached, cache-create, and output token breakdowns.
+- **Customizable composer or corner placement.** Docks cleanly above the T3 Code composer or floats in any screen corner with configurable bar height, toggles, and a one-click `/compact` shortcut, isolated in a Shadow DOM without mutating T3 Code's React tree.
+- **Resets cleanly on `/clear` and compaction.** Detects conversation resets and clears stale occupancy immediately while preserving cumulative thread token totals across the session.
+- **Non-destructive install and verified manual updates.** Uses a fail-open Electron bootstrap shim that keeps T3 Code's stock `app.asar` intact as `_app.asar`, finishes Windows installs cleanly on close, and includes a SHA-256 verified manual Update button in HUD settings (never auto-updates in the background).
+- **Read-only CLI inspector.** Query recent threads, active subagents, or JSON telemetry snapshots straight from your terminal with `contexthud inspect` without installing the overlay.
 
 ## Status
 
 Early release (`v0.1.0`), verified live on T3 Code Desktop `0.1.13` with multi-provider telemetry (Claude, Codex, Antigravity, and OpenCode), Smart Cache tracking, auto-compact detection, and the customizable composer-anchored HUD plus side subagents dock. ContextHUD is an independent, unofficial add-on and is not affiliated with or endorsed by Ping Labs / T3 Tools.
+
+See [NOTICE](NOTICE) for third-party acknowledgements and [LICENSE](LICENSE) for MIT license terms.
