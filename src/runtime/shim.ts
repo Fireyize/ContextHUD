@@ -1,6 +1,6 @@
 /**
  * Generates the tiny fail-open `index.js` placed inside the replacement `resources/app.asar`.
- * It loads ContextHUD's runtime from `~/.contexthud/runtime/main.cjs` inside a try/catch
+ * It loads ContextHUD's runtime from `~/.t3/contexthud/runtime/main.cjs` inside a try/catch
  * and unconditionally boots the original `_app.asar` afterwards.
  */
 export function generateShimSource(): string {
@@ -10,7 +10,8 @@ export function generateShimSource(): string {
     "const os = require('node:os');",
     "const path = require('node:path');",
     "",
-    "const home = (process.env.CONTEXTHUD_HOME || '').trim() || path.join(os.homedir(), '.contexthud');",
+    "const t3Home = (process.env.T3_HOME || '').trim() || path.join(os.homedir(), '.t3');",
+    "const home = (process.env.CONTEXTHUD_HOME || '').trim() || path.join(t3Home, 'contexthud');",
     "const disabled = process.env.CONTEXTHUD_DISABLE === '1' || fs.existsSync(path.join(home, 'disabled'));",
     "if (!disabled) {",
     "  const runtimeMain = path.join(home, 'runtime', 'main.cjs');",

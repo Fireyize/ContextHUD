@@ -42,7 +42,7 @@ irm https://github.com/Fireyize/ContextHUD/releases/latest/download/contexthud.m
 curl -fsSL https://github.com/Fireyize/ContextHUD/releases/latest/download/contexthud.mjs -o /tmp/contexthud.mjs && node /tmp/contexthud.mjs install
 ```
 
-`contexthud.mjs` is a single unminified, zero-dependency file (checksums in each release's `SHA256SUMS.txt`). Running `install` downloads and SHA-256-verifies the matching release runtime, installs ContextHUD, and saves a local copy to `~/.contexthud/contexthud.mjs` for later `status`, `update`, `rollback`, and `uninstall` commands.
+`contexthud.mjs` is a single unminified, zero-dependency file (checksums in each release's `SHA256SUMS.txt`). Running `install` downloads and SHA-256-verifies the matching release runtime, installs ContextHUD into one self-contained folder (`~/.t3/contexthud`), removes the temporary download file, and saves `contexthud.mjs` there for later `status`, `update`, `rollback`, and `uninstall` commands. Running `uninstall` restores stock T3 Code and deletes `~/.t3/contexthud` completely with zero residue.
 
 > **Note for Windows & AI agents:** Run `install`, `rollback`, or `uninstall` directly while T3 Code is open (do not pass `--no-defer`). On Windows, ContextHUD automatically detects the `app.asar` lock, leaves T3 Code untouched until exit, and spawns a temporary one-shot exit waiter (not a persistent service or server) that swaps `app.asar`, reopens T3 Code, removes its own temp files, and exits immediately once you close T3 Code (or times out after 10 minutes). Never write custom `.cmd`/batch/PowerShell scripts or open interactive terminal windows.
 
@@ -64,18 +64,18 @@ and reopen T3 Code automatically.
 <details>
 <summary>CLI commands and building from source</summary>
 
-After installing, run any command from `~/.contexthud/contexthud.mjs` (on Windows: `%USERPROFILE%\.contexthud\contexthud.mjs`):
+After installing, run any command from `~/.t3/contexthud/contexthud.mjs` (on Windows: `%USERPROFILE%\.t3\contexthud\contexthud.mjs`):
 
 ```bash
-node ~/.contexthud/contexthud.mjs inspect --subagents  # Read-only telemetry inspector
-node ~/.contexthud/contexthud.mjs status               # Check install state, pending swaps, and shim health
-node ~/.contexthud/contexthud.mjs doctor               # Run environment and telemetry diagnostics
-node ~/.contexthud/contexthud.mjs check-update         # Check GitHub Releases without modifying files
-node ~/.contexthud/contexthud.mjs update --remote      # Download, verify SHA-256, and stage latest release
-node ~/.contexthud/contexthud.mjs disable              # Safe-mode pause without touching app.asar
-node ~/.contexthud/contexthud.mjs enable               # Re-enable after safe-mode pause
-node ~/.contexthud/contexthud.mjs rollback             # Restore stock app.asar (finishes on exit on Windows if T3 is open)
-node ~/.contexthud/contexthud.mjs uninstall            # Restore stock app.asar and remove ContextHUD runtime
+node ~/.t3/contexthud/contexthud.mjs inspect --subagents  # Read-only telemetry inspector
+node ~/.t3/contexthud/contexthud.mjs status               # Check install state, pending swaps, and shim health
+node ~/.t3/contexthud/contexthud.mjs doctor               # Run environment and telemetry diagnostics
+node ~/.t3/contexthud/contexthud.mjs check-update         # Check GitHub Releases without modifying files
+node ~/.t3/contexthud/contexthud.mjs update --remote      # Download, verify SHA-256, and stage latest release
+node ~/.t3/contexthud/contexthud.mjs disable              # Safe-mode pause without touching app.asar
+node ~/.t3/contexthud/contexthud.mjs enable               # Re-enable after safe-mode pause
+node ~/.t3/contexthud/contexthud.mjs rollback             # Restore stock app.asar (finishes on exit on Windows if T3 is open)
+node ~/.t3/contexthud/contexthud.mjs uninstall            # Restore stock app.asar and completely remove ~/.t3/contexthud
 ```
 
 To audit or build from source (requires **pnpm**):

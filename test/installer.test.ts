@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   disableContextHud,
@@ -18,6 +18,7 @@ import {
   scheduleDeferredInstall,
   uninstallContextHud,
 } from "../src/installer/index.js";
+import { resolveContextHudHome } from "../src/shared/paths.js";
 
 const tempDirs: string[] = [];
 
@@ -173,20 +174,70 @@ describe("installer lifecycle", () => {
     expect(fs.existsSync(path.join(fake.resourcesDir, "_app.asar.unpacked"))).toBe(false);
     expect(fs.existsSync(path.join(fake.resourcesDir, "app.asar.unpacked", "native.node"))).toBe(true);
 
-    // 7. Reinstall then full uninstall removes runtime files and saved CLI too
+    // 7. Reinstall then full uninstall removes the entire ContextHUD home directory (zero residue)
     installContextHud({
       appDir: fake.appDir,
       runtimeSourceDir: fake.runtimeSourceDir,
       env: fake.env,
     });
-    const savedCli = path.join(fake.env["CONTEXTHUD_HOME"]!, "contexthud.mjs");
+    const hudHome = fake.env["CONTEXTHUD_HOME"]!;
+    const savedCli = path.join(hudHome, "contexthud.mjs");
     fs.writeFileSync(savedCli, "// saved cli\n", "utf8");
+    fs.writeFileSync(path.join(hudHome, "settings.json"), "{}\n", "utf8");
+    fs.writeFileSync(path.join(hudHome, "runtime.log"), "log\n", "utf8");
     const uninst = uninstallContextHud({ appDir: fake.appDir, env: fake.env });
     expect(uninst.action).toBe("uninstalled");
     const afterUninstall = getInstallStatus({ appDir: fake.appDir, env: fake.env });
     expect(afterUninstall.state).toBe("not_installed");
     expect(afterUninstall.runtimeReady).toBe(false);
     expect(fs.existsSync(savedCli)).toBe(false);
+    expect(fs.existsSync(hudHome)).toBe(false);
+  });
+
+  it("leaves zero residue when install fails before swapping app.asar", () => {
+    const root = makeTempDir();
+    const fake = createFakeT3Install(root, "0.1.13");
+    const hudHome = fake.env["CONTEXTHUD_HOME"]!;
+    expect(fs.existsSync(hudHome)).toBe(false);
+
+    // 1. Missing runtime files should fail without creating CONTEXTHUD_HOME.
+    const emptyRuntime = path.join(root, "empty-runtime");
+    fs.mkdirSync(emptyRuntime, { recursive: true });
+    expect(() =>
+      installContextHud({
+        appDir: fake.appDir,
+        runtimeSourceDir: emptyRuntime,
+        env: fake.env,
+      }),
+    ).toThrow(/Built runtime artifact missing/);
+    expect(fs.existsSync(hudHome)).toBe(false);
+
+    // 2. Locked app.asar with deferIfLocked=false should fail without creating CONTEXTHUD_HOME or temp asar.
+    const lockError = Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+    const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation(() => {
+      throw lockError;
+    });
+    try {
+      expect(() =>
+        installContextHud({
+          appDir: fake.appDir,
+          runtimeSourceDir: fake.runtimeSourceDir,
+          env: fake.env,
+          deferIfLocked: false,
+        }),
+      ).toThrow(/locking app\.asar/i);
+    } finally {
+      renameSpy.mockRestore();
+    }
+    expect(fs.existsSync(hudHome)).toBe(false);
+    expect(fs.existsSync(path.join(fake.resourcesDir, "app.asar.contexthud-new"))).toBe(false);
+
+    // 3. Default home lives inside ~/.t3/contexthud (respecting T3_HOME).
+    const customT3Home = path.join(root, "custom-t3");
+    expect(resolveContextHudHome({ T3_HOME: customT3Home })).toBe(
+      path.join(customT3Home, "contexthud"),
+    );
+    expect(resolveContextHudHome({})).toBe(path.join(os.homedir(), ".t3", "contexthud"));
   });
 
   it("reports pending deferred installs clearly in status and doctor", async () => {

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -6,8 +7,8 @@ import { generateShimSource } from "../runtime/shim.js";
 import { CONTEXTHUD_VERSION } from "../shared/contract.js";
 import {
   resolveBackupsDir,
+  resolveContextHudHome,
   resolveDisabledFlagPath,
-  resolveInstalledCliPath,
   resolveReceiptPath,
   resolveRuntimeDir,
   resolveRuntimeLogPath,
@@ -156,7 +157,7 @@ function readReceipt(env?: NodeJS.ProcessEnv): InstallReceipt | null {
   return null;
 }
 
-function stageRuntimeFiles(sourceDir: string, targetDir: string): void {
+function validateRuntimeSourceDir(sourceDir: string): void {
   for (const file of RUNTIME_FILES) {
     const src = path.join(sourceDir, file);
     if (!fs.existsSync(src)) {
@@ -166,6 +167,10 @@ function stageRuntimeFiles(sourceDir: string, targetDir: string): void {
       );
     }
   }
+}
+
+function stageRuntimeFiles(sourceDir: string, targetDir: string): void {
+  validateRuntimeSourceDir(sourceDir);
 
   fs.mkdirSync(targetDir, { recursive: true });
   for (const file of RUNTIME_FILES) {
@@ -174,6 +179,54 @@ function stageRuntimeFiles(sourceDir: string, targetDir: string): void {
     const tmp = `${dst}.tmp`;
     fs.copyFileSync(src, tmp);
     fs.renameSync(tmp, dst);
+  }
+}
+
+function isSafeHomeToRemove(dirPath: string): boolean {
+  if (!dirPath) return false;
+  const resolved = path.resolve(dirPath);
+  const root = path.parse(resolved).root;
+  if (resolved === root) return false;
+  const userHome = path.resolve(os.homedir());
+  if (resolved.toLowerCase() === userHome.toLowerCase()) return false;
+  const t3Root = path.resolve(path.join(userHome, ".t3"));
+  if (resolved.toLowerCase() === t3Root.toLowerCase()) return false;
+  return true;
+}
+
+function removeContextHudHome(homeDir: string): void {
+  if (!isSafeHomeToRemove(homeDir) || !fs.existsSync(homeDir)) return;
+  try {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+    return;
+  } catch {
+    // Fall back to removing individual entries if a shell cwd locks the directory itself.
+  }
+  try {
+    for (const entry of fs.readdirSync(homeDir)) {
+      try {
+        fs.rmSync(path.join(homeDir, entry), { recursive: true, force: true });
+      } catch {
+        // Best-effort per-entry cleanup.
+      }
+    }
+    fs.rmdirSync(homeDir);
+  } catch {
+    // Best-effort directory cleanup.
+  }
+}
+
+function saveStockBackup(
+  sourceAsarPath: string,
+  t3Version: string | null,
+  env: NodeJS.ProcessEnv,
+): void {
+  const backupsDir = resolveBackupsDir(env);
+  fs.mkdirSync(backupsDir, { recursive: true });
+  const backupName = `app.asar.${t3Version ?? "unknown"}.bak`;
+  const backupPath = path.join(backupsDir, backupName);
+  if (!fs.existsSync(backupPath)) {
+    fs.copyFileSync(sourceAsarPath, backupPath);
   }
 }
 
@@ -222,9 +275,12 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
   const install = requireInstall(options);
   const runtimeSourceDir = options.runtimeSourceDir ?? resolveBundledRuntimeSourceDir();
   const effectiveVersion = options.runtimeVersion ?? CONTEXTHUD_VERSION;
+  const homeDir = resolveContextHudHome(env);
+  const homeExistedBefore = fs.existsSync(homeDir);
   const runtimeDir = resolveRuntimeDir(env);
 
-  stageRuntimeFiles(runtimeSourceDir, runtimeDir);
+  // Verify runtime inputs before creating any files on disk.
+  validateRuntimeSourceDir(runtimeSourceDir);
 
   const shimSource = generateShimSource();
   const tempAsar = path.join(install.resourcesDir, "app.asar.contexthud-new");
@@ -249,11 +305,13 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
         shimSwapped = true;
       } catch (error) {
         if (isLockError(error) && options.deferIfLocked && platform === "win32") {
+          stageRuntimeFiles(runtimeSourceDir, runtimeDir);
           const relaunchExe =
             options.relaunchOnDeferred !== false ? detectWindowsT3Executable(install.resourcesDir) : null;
           scheduleDeferredInstall(
             {
               mode: "refresh",
+              cleanHomeOnAbort: false,
               resourcesDir: install.resourcesDir,
               appAsarPath: install.appAsarPath,
               originalAsarPath: install.originalAsarPath,
@@ -292,7 +350,7 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
         if (isLockError(error)) {
           throw new InstallError(
             "APP_LOCKED",
-            "T3 Code is running and locking app.asar. Runtime scripts were updated; close T3 Code and re-run to refresh the bootstrap shim.",
+            "T3 Code is currently running and locking app.asar. Close T3 Code completely, then re-run `contexthud install`.",
           );
         }
         throw error;
@@ -300,19 +358,13 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
     } else {
       fs.rmSync(tempAsar, { force: true });
     }
+    stageRuntimeFiles(runtimeSourceDir, runtimeDir);
     if (ensureUnpackedLink(install, platform)) {
       createdUnpackedLink = true;
     }
   } else {
     // Stock app.asar (fresh install or T3 Code auto-update replaced our shim).
-    const backupsDir = resolveBackupsDir(env);
-    fs.mkdirSync(backupsDir, { recursive: true });
-    const backupName = `app.asar.${install.t3Version ?? "unknown"}.bak`;
-    const backupPath = path.join(backupsDir, backupName);
-    if (!fs.existsSync(backupPath)) {
-      fs.copyFileSync(install.appAsarPath, backupPath);
-    }
-
+    // Do not write to ~/.t3/contexthud until the swap succeeds or a deferred waiter is scheduled.
     buildShimAsar(install.appAsarPath, tempAsar, shimSource);
 
     try {
@@ -322,44 +374,55 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
       fs.renameSync(install.appAsarPath, install.originalAsarPath);
     } catch (error) {
       if (isLockError(error) && options.deferIfLocked && platform === "win32") {
-        const relaunchExe =
-          options.relaunchOnDeferred !== false ? detectWindowsT3Executable(install.resourcesDir) : null;
-        scheduleDeferredInstall(
-          {
-            mode: "fresh",
-            resourcesDir: install.resourcesDir,
-            appAsarPath: install.appAsarPath,
-            originalAsarPath: install.originalAsarPath,
-            tempAsarPath: tempAsar,
-            unpackedDir: install.unpackedDir,
-            originalUnpackedDir: install.originalUnpackedDir,
-            preserveDisabled: Boolean(options.preserveDisabled),
+        try {
+          saveStockBackup(install.appAsarPath, install.t3Version, env);
+          stageRuntimeFiles(runtimeSourceDir, runtimeDir);
+          const relaunchExe =
+            options.relaunchOnDeferred !== false ? detectWindowsT3Executable(install.resourcesDir) : null;
+          scheduleDeferredInstall(
+            {
+              mode: "fresh",
+              cleanHomeOnAbort: !homeExistedBefore,
+              resourcesDir: install.resourcesDir,
+              appAsarPath: install.appAsarPath,
+              originalAsarPath: install.originalAsarPath,
+              tempAsarPath: tempAsar,
+              unpackedDir: install.unpackedDir,
+              originalUnpackedDir: install.originalUnpackedDir,
+              preserveDisabled: Boolean(options.preserveDisabled),
+              version: effectiveVersion,
+              t3Version: install.t3Version,
+              t3CommitHash: install.t3CommitHash,
+              createdUnpackedLink,
+              relaunchExe,
+            },
+            { env },
+          );
+          const pendingReceipt: InstallReceipt = {
             version: effectiveVersion,
+            installedAt: new Date().toISOString(),
+            resourcesDir: install.resourcesDir,
             t3Version: install.t3Version,
             t3CommitHash: install.t3CommitHash,
+            shimSha256: sha256File(tempAsar),
             createdUnpackedLink,
-            relaunchExe,
-          },
-          { env },
-        );
-        const pendingReceipt: InstallReceipt = {
-          version: effectiveVersion,
-          installedAt: new Date().toISOString(),
-          resourcesDir: install.resourcesDir,
-          t3Version: install.t3Version,
-          t3CommitHash: install.t3CommitHash,
-          shimSha256: sha256File(tempAsar),
-          createdUnpackedLink,
-        };
-        return {
-          action: "deferred",
-          resourcesDir: install.resourcesDir,
-          t3Version: install.t3Version,
-          runtimeDir,
-          shimSwapped: false,
-          receipt: pendingReceipt,
-          deferredRelaunchExe: relaunchExe,
-        };
+          };
+          return {
+            action: "deferred",
+            resourcesDir: install.resourcesDir,
+            t3Version: install.t3Version,
+            runtimeDir,
+            shimSwapped: false,
+            receipt: pendingReceipt,
+            deferredRelaunchExe: relaunchExe,
+          };
+        } catch (stageError) {
+          fs.rmSync(tempAsar, { force: true });
+          if (!homeExistedBefore) {
+            removeContextHudHome(homeDir);
+          }
+          throw stageError;
+        }
       }
       fs.rmSync(tempAsar, { force: true });
       if (isLockError(error)) {
@@ -374,14 +437,21 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
     try {
       fs.renameSync(tempAsar, install.appAsarPath);
       shimSwapped = true;
+      saveStockBackup(install.originalAsarPath, install.t3Version, env);
+      stageRuntimeFiles(runtimeSourceDir, runtimeDir);
     } catch (error) {
-      // Atomic rollback so T3 Code is never left without app.asar.
+      // Atomic rollback so T3 Code is never left without app.asar and no residue remains.
       try {
-        fs.renameSync(install.originalAsarPath, install.appAsarPath);
+        if (fs.existsSync(install.originalAsarPath)) {
+          fs.renameSync(install.originalAsarPath, install.appAsarPath);
+        }
       } catch {
         // Best-effort rollback.
       }
       fs.rmSync(tempAsar, { force: true });
+      if (!homeExistedBefore) {
+        removeContextHudHome(homeDir);
+      }
       throw error;
     }
 
@@ -510,16 +580,11 @@ function rollbackOrUninstall(
   }
 
   removeUnpackedLinkIfSymlink(install.originalUnpackedDir);
-  fs.rmSync(resolveReceiptPath(env), { force: true });
 
   if (mode === "uninstall") {
-    fs.rmSync(resolveRuntimeDir(env), { recursive: true, force: true });
-    fs.rmSync(resolveDisabledFlagPath(env), { force: true });
-    try {
-      fs.rmSync(resolveInstalledCliPath(env), { force: true });
-    } catch {
-      // Best-effort cleanup if running directly from the installed CLI bundle.
-    }
+    removeContextHudHome(resolveContextHudHome(env));
+  } else {
+    fs.rmSync(resolveReceiptPath(env), { force: true });
   }
 
   return {
@@ -624,7 +689,7 @@ export async function runDoctor(options: LifecycleOptions = {}): Promise<DoctorR
     checks.push({
       name: "shim_status",
       status: "ok",
-      detail: `Deferred ${status.pendingAction} staged — waiting silently for T3 Code to close`,
+      detail: `Deferred ${status.pendingAction} staged — one-shot exit waiter waiting for T3 Code to close`,
       hint: "Close T3 Code normally to finish automatically.",
     });
   } else if (status.state === "installed") {
@@ -645,21 +710,21 @@ export async function runDoctor(options: LifecycleOptions = {}): Promise<DoctorR
       name: "shim_status",
       status: "warn",
       detail: "T3 Code updated and replaced app.asar",
-      hint: "Run `contexthud install` to re-apply the shim (safe while T3 Code is open; on Windows a silent helper finishes on close).",
+      hint: "Run `contexthud install` to re-apply the shim (safe while T3 Code is open; on Windows a one-shot exit waiter finishes on close).",
     });
   } else if (status.state === "corrupted") {
     checks.push({
       name: "shim_status",
       status: "fail",
       detail: "Shim app.asar found without _app.asar backup",
-      hint: "Reinstall T3 Code or restore from ~/.contexthud/backups.",
+      hint: `Reinstall T3 Code or restore from ${resolveBackupsDir(env)}.`,
     });
   } else {
     checks.push({
       name: "shim_status",
       status: "warn",
       detail: "Not installed into T3 Code yet",
-      hint: "Run `contexthud install` (safe while T3 Code is open; on Windows a silent helper finishes on close).",
+      hint: "Run `contexthud install` (safe while T3 Code is open; on Windows a one-shot exit waiter finishes on close).",
     });
   }
 

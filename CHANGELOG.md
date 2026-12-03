@@ -2,6 +2,13 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-03
+
+- Keep all ContextHUD state self-contained inside `~/.t3/contexthud` instead of creating a separate `~/.contexthud` home folder (bumped shim version to 2).
+- Fix failed installs leaving staged runtime or backup files behind: nothing is written to `~/.t3/contexthud` until the `app.asar` swap succeeds or a deferred exit waiter is scheduled.
+- Make `uninstall` (both immediate and deferred on Windows) completely remove `~/.t3/contexthud` — including backups, logs, settings, runtime, and saved CLI — and auto-clean temporary `contexthud.mjs` downloads after install.
+- Clarify Windows deferred swap wording across README and CLI output as a temporary one-shot exit waiter.
+
 ## [0.2.0] - 2026-12-03
 
 - Ship a single zero-dependency, unminified standalone CLI (`contexthud.mjs`) with every GitHub Release so users and AI agents can install ContextHUD with only Node.js 22.5+ (no `git`, `pnpm`, or local build required), automatically verifying SHA-256 checksums and saving a local CLI copy to `~/.contexthud/contexthud.mjs`.

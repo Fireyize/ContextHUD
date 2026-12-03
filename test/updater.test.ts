@@ -535,9 +535,14 @@ describe("Windows deferred install helper", () => {
 
     const appAsar = path.join(resourcesDir, "app.asar");
     const originalAsar = path.join(resourcesDir, "_app.asar");
+    const backupsDir = path.join(homeDir, "backups");
+    fs.mkdirSync(backupsDir, { recursive: true });
     fs.writeFileSync(appAsar, "shim-bytes");
     fs.writeFileSync(originalAsar, "stock-bytes");
     fs.writeFileSync(path.join(runtimeDir, "main.cjs"), "// main");
+    fs.writeFileSync(path.join(backupsDir, "app.asar.0.1.13.bak"), "stock-bytes");
+    fs.writeFileSync(path.join(homeDir, "settings.json"), "{}");
+    fs.writeFileSync(path.join(homeDir, "runtime.log"), "log");
     fs.writeFileSync(path.join(homeDir, "install-receipt.json"), "{}");
     fs.writeFileSync(path.join(homeDir, "disabled"), "1");
     fs.writeFileSync(path.join(homeDir, "contexthud.mjs"), "// cli");
@@ -553,7 +558,7 @@ describe("Windows deferred install helper", () => {
         unpackedDir: path.join(resourcesDir, "app.asar.unpacked"),
         originalUnpackedDir: path.join(resourcesDir, "_app.asar.unpacked"),
         preserveDisabled: false,
-        version: "0.1.4",
+        version: "0.2.1",
         t3Version: "0.1.13",
         t3CommitHash: null,
         createdUnpackedLink: false,
@@ -564,17 +569,13 @@ describe("Windows deferred install helper", () => {
 
     expect(readPendingDeferredAction(env)).toBe("uninstall");
     execFileSync(process.execPath, [scheduled.helperPath, scheduled.jobPath], {
+      cwd: tmp,
       timeout: 10_000,
     });
 
     expect(fs.readFileSync(appAsar, "utf8")).toBe("stock-bytes");
     expect(fs.existsSync(originalAsar)).toBe(false);
-    expect(fs.existsSync(runtimeDir)).toBe(false);
-    expect(fs.existsSync(path.join(homeDir, "install-receipt.json"))).toBe(false);
-    expect(fs.existsSync(path.join(homeDir, "disabled"))).toBe(false);
-    expect(fs.existsSync(path.join(homeDir, "contexthud.mjs"))).toBe(false);
-    expect(fs.existsSync(scheduled.jobPath)).toBe(false);
-    expect(fs.existsSync(scheduled.helperPath)).toBe(false);
+    expect(fs.existsSync(homeDir)).toBe(false);
 
     fs.rmSync(tmp, { recursive: true, force: true });
   });

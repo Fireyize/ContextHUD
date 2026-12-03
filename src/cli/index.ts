@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import {
@@ -14,7 +15,7 @@ import {
   uninstallContextHud,
 } from "../installer/index.js";
 import { CONTEXTHUD_VERSION } from "../shared/contract.js";
-import { resolveInstalledCliPath } from "../shared/paths.js";
+import { resolveContextHudHome, resolveInstalledCliPath } from "../shared/paths.js";
 import {
   formatRatio,
   formatTokens,
@@ -101,6 +102,15 @@ function persistStandaloneCli(env: NodeJS.ProcessEnv = process.env): string | nu
     const tmpPath = `${targetPath}.tmp`;
     fs.copyFileSync(resolvedEntry, tmpPath);
     fs.renameSync(tmpPath, targetPath);
+    // Clean up one-shot temp download (e.g. %TEMP%\contexthud.mjs or /tmp/contexthud.mjs).
+    const tempDir = path.resolve(os.tmpdir());
+    if (path.dirname(resolvedEntry).toLowerCase() === tempDir.toLowerCase()) {
+      try {
+        fs.rmSync(resolvedEntry, { force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
     return targetPath;
   } catch {
     return null;
@@ -256,8 +266,8 @@ async function main(): Promise<void> {
                 ...(result.action === "deferred"
                   ? {
                       nextStep: result.deferredRelaunchExe
-                        ? "Close T3 Code normally — a silent background helper will finish installing and reopen T3 Code automatically."
-                        : "Close T3 Code normally — a silent background helper will finish installing once T3 Code exits.",
+                        ? "Close T3 Code normally — a temporary one-shot exit waiter will finish installing, reopen T3 Code, and exit immediately."
+                        : "Close T3 Code normally — a temporary one-shot exit waiter will finish installing and exit immediately once T3 Code exits.",
                     }
                   : {}),
               },
@@ -271,7 +281,7 @@ async function main(): Promise<void> {
           );
           console.log("No T3 Code files have been changed yet (stock backup saved).");
           console.log(
-            "A silent background helper is waiting for T3 Code to close — no terminal window will open.",
+            "A temporary one-shot exit waiter is waiting for T3 Code to close (exits immediately after the swap or times out after 10 minutes; no terminal window will open).",
           );
           console.log(
             result.deferredRelaunchExe
@@ -303,7 +313,7 @@ async function main(): Promise<void> {
       } else {
         console.log(`State:       ${status.state}`);
         if (status.pendingAction) {
-          console.log(`Pending:     deferred ${status.pendingAction} waiting silently for T3 Code to close`);
+          console.log(`Pending:     deferred ${status.pendingAction} (one-shot exit waiter waiting for T3 Code to close)`);
         }
         console.log(`T3 Code:     ${status.t3Version ?? "not detected"} (${status.resourcesDir ?? "—"})`);
         console.log(`ContextHUD:  ${status.installedVersion ?? "not installed"}`);
@@ -355,15 +365,17 @@ async function main(): Promise<void> {
           `Deferred ${command} staged for ${res.resourcesDir}.`,
         );
         console.log(
-          "A silent background helper is waiting for T3 Code to close — no terminal window will open.",
+          "A temporary one-shot exit waiter is waiting for T3 Code to close (exits immediately after the swap; no terminal window will open).",
         );
         console.log(
           res.deferredRelaunchExe
-            ? `Next step: close T3 Code normally. ContextHUD will restore stock T3 Code and reopen it automatically.`
-            : `Next step: close T3 Code normally. ContextHUD will restore stock T3 Code once it exits.`,
+            ? `Next step: close T3 Code normally. ContextHUD will restore stock T3 Code${command === "uninstall" ? ", remove all ContextHUD files," : ""} and reopen it automatically.`
+            : `Next step: close T3 Code normally. ContextHUD will restore stock T3 Code${command === "uninstall" ? " and remove all ContextHUD files" : ""} once it exits.`,
         );
       } else if (command === "uninstall") {
-        console.log(`Uninstalled ContextHUD and restored stock app.asar in ${res.resourcesDir}.`);
+        console.log(
+          `Uninstalled ContextHUD, restored stock app.asar in ${res.resourcesDir}, and removed ${resolveContextHudHome()}.`,
+        );
       } else {
         console.log(`Restored stock app.asar in ${res.resourcesDir}.`);
       }

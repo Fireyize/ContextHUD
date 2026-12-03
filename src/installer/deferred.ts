@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import {
@@ -17,6 +18,8 @@ export type PendingDeferredAction = "install" | "rollback" | "uninstall";
 
 export interface DeferredInstallJob {
   readonly mode: DeferredJobMode;
+  readonly homeDir: string;
+  readonly cleanHomeOnAbort?: boolean;
   readonly resourcesDir: string;
   readonly appAsarPath: string;
   readonly originalAsarPath: string;
@@ -72,6 +75,7 @@ export function generateDeferredHelperSource(): string {
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const jobPath = process.argv[2];
@@ -106,13 +110,43 @@ function removeUnpackedLinkIfSymlink(linkPath) {
   } catch {}
 }
 
+function isSafeHomeToRemove(dirPath) {
+  if (!dirPath) return false;
+  const resolved = path.resolve(dirPath);
+  const root = path.parse(resolved).root;
+  if (resolved === root) return false;
+  const userHome = path.resolve(os.homedir());
+  if (resolved.toLowerCase() === userHome.toLowerCase()) return false;
+  const t3Root = path.resolve(path.join(userHome, '.t3'));
+  if (resolved.toLowerCase() === t3Root.toLowerCase()) return false;
+  return true;
+}
+
+function removeHomeDirectory(dirPath) {
+  if (!isSafeHomeToRemove(dirPath)) return;
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true });
+    return;
+  } catch {}
+  try {
+    for (const entry of fs.readdirSync(dirPath)) {
+      try {
+        fs.rmSync(path.join(dirPath, entry), { recursive: true, force: true });
+      } catch {}
+    }
+    fs.rmdirSync(dirPath);
+  } catch {}
+}
+
 function cleanupSelf() {
   try { fs.rmSync(jobPath, { force: true }); } catch {}
   try { fs.rmSync(__filename, { force: true }); } catch {}
 }
 
-function finishAndRelaunch() {
-  cleanupSelf();
+function finishAndRelaunch(skipLog) {
+  if (job.mode !== 'uninstall') {
+    cleanupSelf();
+  }
   if (job.relaunchExe && fs.existsSync(job.relaunchExe)) {
     setTimeout(() => {
       try {
@@ -123,7 +157,9 @@ function finishAndRelaunch() {
         });
         child.unref();
       } catch (err) {
-        log('relaunch failed: ' + (err && err.message ? err.message : String(err)));
+        if (!skipLog) {
+          log('relaunch failed: ' + (err && err.message ? err.message : String(err)));
+        }
       }
       process.exit(0);
     }, 450);
@@ -146,21 +182,29 @@ function tryRollbackOrUninstall() {
   }
 
   removeUnpackedLinkIfSymlink(job.originalUnpackedDir);
-  try { fs.rmSync(job.receiptPath, { force: true }); } catch {}
 
   if (job.mode === 'uninstall') {
-    if (job.runtimeDir) {
-      try { fs.rmSync(job.runtimeDir, { recursive: true, force: true }); } catch {}
+    if (job.homeDir) {
+      removeHomeDirectory(job.homeDir);
+    } else {
+      try { fs.rmSync(job.receiptPath, { force: true }); } catch {}
+      if (job.runtimeDir) {
+        try { fs.rmSync(job.runtimeDir, { recursive: true, force: true }); } catch {}
+      }
+      if (job.disabledFlagPath) {
+        try { fs.rmSync(job.disabledFlagPath, { force: true }); } catch {}
+      }
+      if (job.cliPath) {
+        try { fs.rmSync(job.cliPath, { force: true }); } catch {}
+      }
+      cleanupSelf();
     }
-    if (job.disabledFlagPath) {
-      try { fs.rmSync(job.disabledFlagPath, { force: true }); } catch {}
-    }
-    if (job.cliPath) {
-      try { fs.rmSync(job.cliPath, { force: true }); } catch {}
-    }
+    finishAndRelaunch(true);
+    return;
   }
 
-  finishAndRelaunch();
+  try { fs.rmSync(job.receiptPath, { force: true }); } catch {}
+  finishAndRelaunch(false);
 }
 
 function tryInstallSwap() {
@@ -231,11 +275,15 @@ function poll() {
       setTimeout(poll, 400);
       return;
     }
-    log('aborted after ' + attempts + ' attempts: ' + (err && err.message ? err.message : String(err)));
     if (job.tempAsarPath) {
       try { fs.rmSync(job.tempAsarPath, { force: true }); } catch {}
     }
-    cleanupSelf();
+    if (job.cleanHomeOnAbort && job.homeDir) {
+      removeHomeDirectory(job.homeDir);
+    } else {
+      log('aborted after ' + attempts + ' attempts: ' + (err && err.message ? err.message : String(err)));
+      cleanupSelf();
+    }
     process.exit(1);
   }
 }
@@ -247,7 +295,7 @@ setTimeout(poll, 400);
 export function scheduleDeferredInstall(
   jobInput: Omit<
     DeferredInstallJob,
-    "receiptPath" | "disabledFlagPath" | "runtimeDir" | "cliPath" | "logPath"
+    "homeDir" | "receiptPath" | "disabledFlagPath" | "runtimeDir" | "cliPath" | "logPath"
   >,
   options: {
     readonly env?: NodeJS.ProcessEnv;
@@ -262,6 +310,7 @@ export function scheduleDeferredInstall(
   const helperPath = path.join(homeDir, "pending-install.cjs");
   const fullJob: DeferredInstallJob = {
     ...jobInput,
+    homeDir,
     receiptPath: resolveReceiptPath(env),
     disabledFlagPath: resolveDisabledFlagPath(env),
     runtimeDir: resolveRuntimeDir(env),
@@ -274,6 +323,7 @@ export function scheduleDeferredInstall(
 
   if (options.spawnHelper !== false) {
     const child = spawn(process.execPath, [helperPath, jobPath], {
+      cwd: os.tmpdir(),
       detached: true,
       stdio: "ignore",
       windowsHide: true,

@@ -4,7 +4,8 @@ import path from "node:path";
 export function resolveContextHudHome(env: NodeJS.ProcessEnv = process.env): string {
   const custom = env["CONTEXTHUD_HOME"]?.trim();
   if (custom) return custom;
-  return path.join(os.homedir(), ".contexthud");
+  const t3Home = env["T3_HOME"]?.trim() || path.join(os.homedir(), ".t3");
+  return path.join(t3Home, "contexthud");
 }
 
 export function resolveRuntimeDir(env: NodeJS.ProcessEnv = process.env): string {
