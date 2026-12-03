@@ -1,7 +1,11 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
+  ALLOWED_INVOKE_CHANNELS,
+  CONTEXTHUD_PRELOAD_VERSION,
   CONTEXTHUD_VERSION,
   IPC_CHANNELS,
   type OverlaySettings,
@@ -34,8 +38,10 @@ interface IpcMainEventLike {
 
 interface ElectronMainLike {
   readonly app: {
+    isReady?: () => boolean;
     whenReady(): Promise<void>;
     on(event: string, listener: () => void): void;
+    removeListener?: (event: string, listener: () => void) => void;
     relaunch?: () => void;
     quit?: () => void;
   };
@@ -49,7 +55,55 @@ interface ElectronMainLike {
   };
   readonly ipcMain: {
     handle(channel: string, listener: (event: IpcMainEventLike, ...args: unknown[]) => unknown): void;
+    removeHandler?: (channel: string) => void;
   };
+}
+
+interface ContextHudHostState {
+  readonly preloadVersion: number;
+  protocolHookInstalled: boolean;
+  preloadRegistered: boolean;
+  activeTeardown: (() => void) | null;
+  pendingPostReloadStatus: UpdateStatus | null;
+  reloadCompleted: boolean;
+}
+
+export interface StartMainRuntimeOptions {
+  readonly currentVersion?: string;
+  readonly checkForUpdateImpl?: typeof checkForUpdate;
+  readonly downloadAndStageUpdateImpl?: typeof downloadAndStageUpdate;
+  readonly reloadMainImpl?: (mainPath: string) => void;
+}
+
+const HOST_MAP_SYMBOL = Symbol.for("contexthud.hostMap.v1");
+
+function getHostState(electron: ElectronMainLike): ContextHudHostState {
+  const g = globalThis as Record<symbol, unknown>;
+  let map = g[HOST_MAP_SYMBOL] as WeakMap<object, ContextHudHostState> | undefined;
+  if (!map) {
+    map = new WeakMap<object, ContextHudHostState>();
+    g[HOST_MAP_SYMBOL] = map;
+  }
+  let state = map.get(electron.app);
+  if (!state) {
+    state = {
+      preloadVersion: CONTEXTHUD_PRELOAD_VERSION,
+      protocolHookInstalled: false,
+      preloadRegistered: false,
+      activeTeardown: null,
+      pendingPostReloadStatus: null,
+      reloadCompleted: false,
+    };
+    map.set(electron.app, state);
+  }
+  return state;
+}
+
+export function reloadMainModule(mainPath: string): void {
+  const req = createRequire(pathToFileURL(mainPath));
+  const resolved = req.resolve(mainPath);
+  delete req.cache[resolved];
+  req(resolved);
 }
 
 function logRuntime(message: string, error?: unknown): void {
@@ -94,32 +148,54 @@ function registerPreload(electron: ElectronMainLike, preloadPath: string): void 
   }
 }
 
-export function startMainRuntime(electron: ElectronMainLike, env: NodeJS.ProcessEnv = process.env): void {
+export function startMainRuntime(
+  electron: ElectronMainLike,
+  env: NodeJS.ProcessEnv = process.env,
+  options: StartMainRuntimeOptions = {},
+): () => void {
+  const host = getHostState(electron);
+  host.activeTeardown?.();
+
+  const currentVersion = options.currentVersion ?? CONTEXTHUD_VERSION;
+  const checkUpdateFn = options.checkForUpdateImpl ?? checkForUpdate;
+  const stageUpdateFn = options.downloadAndStageUpdateImpl ?? downloadAndStageUpdate;
+  const reloadMainFn = options.reloadMainImpl ?? reloadMainModule;
+
   const runtimeDir = resolveRuntimeDir(env);
   const uiScriptPath = path.join(runtimeDir, "ui.js");
   const preloadPath = path.join(runtimeDir, "preload.cjs");
+  const mainScriptPath = path.join(runtimeDir, "main.cjs");
   const sqlitePath = resolveT3SqlitePath(env);
   const monitor = new TelemetryMonitor({ sqlitePath });
   const settingsStore = new SettingsStore(resolveSettingsPath(env));
 
-  installProtocolHook(electron.protocol, {
-    uiScriptPath,
-    onError: (err) => logRuntime("protocol hook error", err),
-  });
+  if (!host.protocolHookInstalled) {
+    installProtocolHook(electron.protocol, {
+      uiScriptPath,
+      onError: (err) => logRuntime("protocol hook error", err),
+    });
+    host.protocolHookInstalled = true;
+  }
 
   const subscribers = new Map<number, { contents: WebContentsLike; threadId: string }>();
   const updateListeners = new Map<number, WebContentsLike>();
 
-  let updateStatus: UpdateStatus = {
-    phase: "idle",
-    currentVersion: CONTEXTHUD_VERSION,
-    latestVersion: null,
-    releaseUrl: null,
-    notes: null,
-    checkedAt: null,
-    error: null,
-    minShimVersion: null,
-  };
+  const postReloadStatus = host.pendingPostReloadStatus;
+  host.pendingPostReloadStatus = null;
+  const isHotReloadBoot = postReloadStatus !== null;
+
+  let updateStatus: UpdateStatus = postReloadStatus
+    ? { ...postReloadStatus, currentVersion }
+    : {
+        phase: "idle",
+        currentVersion,
+        latestVersion: null,
+        releaseUrl: null,
+        notes: null,
+        checkedAt: null,
+        error: null,
+        minShimVersion: null,
+      };
   let latestManifest: ReleaseManifest | null = null;
   let updateInFlight: Promise<UpdateStatus> | null = null;
 
@@ -131,19 +207,25 @@ export function startMainRuntime(electron: ElectronMainLike, env: NodeJS.Process
     });
   };
 
+  const pushUpdateStatusTo = (targets: Iterable<WebContentsLike>, status: UpdateStatus): void => {
+    for (const contents of targets) {
+      if (contents.isDestroyed()) continue;
+      try {
+        contents.send(IPC_CHANNELS.updateStatus, status);
+      } catch (err) {
+        logRuntime("failed to push update status", err);
+      }
+    }
+  };
+
   const setUpdateStatus = (next: UpdateStatus): UpdateStatus => {
     updateStatus = next;
     for (const [id, contents] of updateListeners) {
       if (contents.isDestroyed()) {
         updateListeners.delete(id);
-        continue;
-      }
-      try {
-        contents.send(IPC_CHANNELS.updateStatus, next);
-      } catch (err) {
-        logRuntime("failed to push update status", err);
       }
     }
+    pushUpdateStatusTo(updateListeners.values(), next);
     return next;
   };
 
@@ -158,7 +240,7 @@ export function startMainRuntime(electron: ElectronMainLike, env: NodeJS.Process
     }
 
     updateInFlight = (async () => {
-      const result = await checkForUpdate({ currentVersion: CONTEXTHUD_VERSION });
+      const result = await checkUpdateFn({ currentVersion });
       if (result.manifest) latestManifest = result.manifest;
       if (silentOnError && result.status.phase === "error") {
         // Keep UI calm if offline or before first release is published.
@@ -173,13 +255,13 @@ export function startMainRuntime(electron: ElectronMainLike, env: NodeJS.Process
   };
 
   const runApplyUpdate = async (): Promise<UpdateStatus> => {
-    if (updateStatus.phase === "staged") return updateStatus;
+    if (updateStatus.phase === "staged" || updateStatus.phase === "updated") return updateStatus;
     if (updateInFlight) return updateInFlight;
 
     updateInFlight = (async () => {
       let manifest = latestManifest;
       if (!manifest || updateStatus.phase !== "available") {
-        const checked = await checkForUpdate({ currentVersion: CONTEXTHUD_VERSION });
+        const checked = await checkUpdateFn({ currentVersion });
         if (checked.manifest) latestManifest = checked.manifest;
         if (checked.status.phase !== "available" || !checked.manifest) {
           return setUpdateStatus(checked.status);
@@ -198,17 +280,7 @@ export function startMainRuntime(electron: ElectronMainLike, env: NodeJS.Process
       });
 
       try {
-        await downloadAndStageUpdate(manifest, { env });
-        return setUpdateStatus({
-          phase: "staged",
-          currentVersion: CONTEXTHUD_VERSION,
-          latestVersion: manifest.version,
-          releaseUrl: manifest.releaseUrl,
-          notes: manifest.notes || null,
-          checkedAt: Date.now(),
-          error: null,
-          minShimVersion: manifest.minShimVersion,
-        });
+        await stageUpdateFn(manifest, { env });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         logRuntime("update staging failed", err);
@@ -218,6 +290,61 @@ export function startMainRuntime(electron: ElectronMainLike, env: NodeJS.Process
           checkedAt: Date.now(),
           error: message,
         });
+      }
+
+      const stagedFallback: UpdateStatus = {
+        phase: "staged",
+        currentVersion,
+        latestVersion: manifest.version,
+        releaseUrl: manifest.releaseUrl,
+        notes: manifest.notes || null,
+        checkedAt: Date.now(),
+        error: null,
+        minShimVersion: manifest.minShimVersion,
+      };
+
+      const canHotReload =
+        manifest.minPreloadVersion <= host.preloadVersion &&
+        typeof electron.ipcMain.removeHandler === "function";
+
+      if (!canHotReload) {
+        return setUpdateStatus(stagedFallback);
+      }
+
+      const liveWindows = Array.from(updateListeners.values()).filter((wc) => !wc.isDestroyed());
+      const hotReloadToken = `${manifest.version}-${Date.now()}`;
+      const updatedStatus: UpdateStatus = {
+        phase: "updated",
+        currentVersion: manifest.version,
+        latestVersion: manifest.version,
+        releaseUrl: manifest.releaseUrl,
+        notes: manifest.notes || null,
+        checkedAt: Date.now(),
+        error: null,
+        minShimVersion: manifest.minShimVersion,
+        hotReloadToken,
+      };
+
+      host.pendingPostReloadStatus = updatedStatus;
+      host.reloadCompleted = false;
+
+      try {
+        reloadMainFn(mainScriptPath);
+        if (!host.reloadCompleted) {
+          throw new Error("Reloaded main runtime did not finish initialization.");
+        }
+        pushUpdateStatusTo(liveWindows, updatedStatus);
+        return updatedStatus;
+      } catch (err) {
+        host.pendingPostReloadStatus = null;
+        logRuntime("live hot-reload failed, falling back to restart", err);
+        if (disposed) {
+          host.pendingPostReloadStatus = stagedFallback;
+          startMainRuntime(electron, env, options);
+          pushUpdateStatusTo(liveWindows, stagedFallback);
+          return stagedFallback;
+        }
+        return setUpdateStatus(stagedFallback);
       }
     })().finally(() => {
       updateInFlight = null;
@@ -261,121 +388,157 @@ export function startMainRuntime(electron: ElectronMainLike, env: NodeJS.Process
   };
 
   let startupUpdateTimer: ReturnType<typeof setTimeout> | null = null;
-  electron.app.on("before-quit", () => {
+  let disposed = false;
+
+  const onBeforeQuit = (): void => {
     watcher.stop();
     if (startupUpdateTimer) {
       clearTimeout(startupUpdateTimer);
       startupUpdateTimer = null;
     }
-  });
+  };
+  electron.app.on("before-quit", onBeforeQuit);
 
-  electron.app
-    .whenReady()
-    .then(() => {
-      registerPreload(electron, preloadPath);
-
-      electron.ipcMain.handle(IPC_CHANNELS.getSnapshot, (event, threadId) => {
-        if (!isTrustedSender(event) || typeof threadId !== "string" || threadId.length === 0) {
-          return null;
-        }
-        try {
-          return monitor.getThreadSnapshot(threadId);
-        } catch (err) {
-          logRuntime("getSnapshot failed", err);
-          return null;
-        }
-      });
-
-      electron.ipcMain.handle(IPC_CHANNELS.listRecent, (event, limit) => {
-        if (!isTrustedSender(event)) return [];
-        const safeLimit = typeof limit === "number" && Number.isInteger(limit) && limit > 0 ? Math.min(limit, 50) : 10;
-        try {
-          return monitor.listRecentThreads(safeLimit);
-        } catch (err) {
-          logRuntime("listRecent failed", err);
-          return [];
-        }
-      });
-
-      electron.ipcMain.handle(IPC_CHANNELS.subscribe, (event, threadId) => {
-        if (!isTrustedSender(event) || typeof threadId !== "string" || threadId.length === 0) {
-          return null;
-        }
-        const contents = event.sender;
-        const alreadyTracked = subscribers.has(contents.id);
-        subscribers.set(contents.id, { contents, threadId });
-        if (!alreadyTracked) {
-          contents.once("destroyed", () => {
-            subscribers.delete(contents.id);
-            syncWatchedThreads();
-          });
-        }
-        syncWatchedThreads();
-        try {
-          return monitor.getThreadSnapshot(threadId);
-        } catch (err) {
-          logRuntime("subscribe initial snapshot failed", err);
-          return null;
-        }
-      });
-
-      electron.ipcMain.handle(IPC_CHANNELS.unsubscribe, (event) => {
-        if (!isTrustedSender(event)) return;
-        subscribers.delete(event.sender.id);
-        syncWatchedThreads();
-      });
-
-      electron.ipcMain.handle(IPC_CHANNELS.getSettings, (event) => {
-        if (!isTrustedSender(event)) return settingsStore.get();
-        return settingsStore.get();
-      });
-
-      electron.ipcMain.handle(IPC_CHANNELS.setSettings, (event, patch) => {
-        if (!isTrustedSender(event)) return settingsStore.get();
-        if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
-          return settingsStore.get();
-        }
-        return settingsStore.update(patch as Partial<OverlaySettings>);
-      });
-
-      electron.ipcMain.handle(IPC_CHANNELS.getUpdateStatus, (event) => {
-        if (!isTrustedSender(event)) return updateStatus;
-        trackWindow(event.sender);
-        return updateStatus;
-      });
-
-      electron.ipcMain.handle(IPC_CHANNELS.checkUpdate, (event) => {
-        if (!isTrustedSender(event)) return updateStatus;
-        trackWindow(event.sender);
-        return runUpdateCheck(false);
-      });
-
-      electron.ipcMain.handle(IPC_CHANNELS.applyUpdate, (event) => {
-        if (!isTrustedSender(event)) return updateStatus;
-        trackWindow(event.sender);
-        return runApplyUpdate();
-      });
-
-      electron.ipcMain.handle(IPC_CHANNELS.relaunchApp, (event) => {
-        if (!isTrustedSender(event)) return;
-        if (updateStatus.phase !== "staged") return;
-        if (typeof electron.app.relaunch === "function" && typeof electron.app.quit === "function") {
-          electron.app.relaunch();
-          electron.app.quit();
-        }
-      });
-
-      if (env["CONTEXTHUD_NO_UPDATE_CHECK"] !== "1") {
-        startupUpdateTimer = setTimeout(() => {
-          startupUpdateTimer = null;
-          void runUpdateCheck(true);
-        }, 15_000);
-        if (typeof startupUpdateTimer.unref === "function") {
-          startupUpdateTimer.unref();
-        }
+  const teardown = (): void => {
+    if (disposed) return;
+    disposed = true;
+    onBeforeQuit();
+    subscribers.clear();
+    updateListeners.clear();
+    electron.app.removeListener?.("before-quit", onBeforeQuit);
+    if (typeof electron.ipcMain.removeHandler === "function") {
+      for (const channel of ALLOWED_INVOKE_CHANNELS) {
+        electron.ipcMain.removeHandler(channel);
       }
-    })
-    .catch((err) => logRuntime("whenReady setup failed", err));
+    }
+    if (host.activeTeardown === teardown) {
+      host.activeTeardown = null;
+    }
+  };
+  host.activeTeardown = teardown;
+
+  const setupReady = (): void => {
+    if (disposed) return;
+
+    if (!host.preloadRegistered) {
+      registerPreload(electron, preloadPath);
+      host.preloadRegistered = true;
+    }
+
+    electron.ipcMain.handle(IPC_CHANNELS.getSnapshot, (event, threadId) => {
+      if (!isTrustedSender(event) || typeof threadId !== "string" || threadId.length === 0) {
+        return null;
+      }
+      try {
+        return monitor.getThreadSnapshot(threadId);
+      } catch (err) {
+        logRuntime("getSnapshot failed", err);
+        return null;
+      }
+    });
+
+    electron.ipcMain.handle(IPC_CHANNELS.listRecent, (event, limit) => {
+      if (!isTrustedSender(event)) return [];
+      const safeLimit = typeof limit === "number" && Number.isInteger(limit) && limit > 0 ? Math.min(limit, 50) : 10;
+      try {
+        return monitor.listRecentThreads(safeLimit);
+      } catch (err) {
+        logRuntime("listRecent failed", err);
+        return [];
+      }
+    });
+
+    electron.ipcMain.handle(IPC_CHANNELS.subscribe, (event, threadId) => {
+      if (!isTrustedSender(event) || typeof threadId !== "string" || threadId.length === 0) {
+        return null;
+      }
+      const contents = event.sender;
+      const alreadyTracked = subscribers.has(contents.id);
+      subscribers.set(contents.id, { contents, threadId });
+      if (!alreadyTracked) {
+        contents.once("destroyed", () => {
+          subscribers.delete(contents.id);
+          syncWatchedThreads();
+        });
+      }
+      syncWatchedThreads();
+      try {
+        return monitor.getThreadSnapshot(threadId);
+      } catch (err) {
+        logRuntime("subscribe initial snapshot failed", err);
+        return null;
+      }
+    });
+
+    electron.ipcMain.handle(IPC_CHANNELS.unsubscribe, (event) => {
+      if (!isTrustedSender(event)) return;
+      subscribers.delete(event.sender.id);
+      syncWatchedThreads();
+    });
+
+    electron.ipcMain.handle(IPC_CHANNELS.getSettings, (event) => {
+      if (!isTrustedSender(event)) return settingsStore.get();
+      return settingsStore.get();
+    });
+
+    electron.ipcMain.handle(IPC_CHANNELS.setSettings, (event, patch) => {
+      if (!isTrustedSender(event)) return settingsStore.get();
+      if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+        return settingsStore.get();
+      }
+      return settingsStore.update(patch as Partial<OverlaySettings>);
+    });
+
+    electron.ipcMain.handle(IPC_CHANNELS.getUpdateStatus, (event) => {
+      if (!isTrustedSender(event)) return updateStatus;
+      trackWindow(event.sender);
+      return updateStatus;
+    });
+
+    electron.ipcMain.handle(IPC_CHANNELS.checkUpdate, (event) => {
+      if (!isTrustedSender(event)) return updateStatus;
+      trackWindow(event.sender);
+      return runUpdateCheck(false);
+    });
+
+    electron.ipcMain.handle(IPC_CHANNELS.applyUpdate, (event) => {
+      if (!isTrustedSender(event)) return updateStatus;
+      trackWindow(event.sender);
+      return runApplyUpdate();
+    });
+
+    electron.ipcMain.handle(IPC_CHANNELS.relaunchApp, (event) => {
+      if (!isTrustedSender(event)) return;
+      if (updateStatus.phase !== "staged") return;
+      if (typeof electron.app.relaunch === "function" && typeof electron.app.quit === "function") {
+        electron.app.relaunch();
+        electron.app.quit();
+      }
+    });
+
+    host.reloadCompleted = true;
+
+    if (!isHotReloadBoot && env["CONTEXTHUD_NO_UPDATE_CHECK"] !== "1") {
+      startupUpdateTimer = setTimeout(() => {
+        startupUpdateTimer = null;
+        void runUpdateCheck(true);
+      }, 15_000);
+      if (typeof startupUpdateTimer.unref === "function") {
+        startupUpdateTimer.unref();
+      }
+    }
+  };
+
+  if (typeof electron.app.isReady === "function" && electron.app.isReady()) {
+    setupReady();
+  } else {
+    electron.app
+      .whenReady()
+      .then(setupReady)
+      .catch((err) => logRuntime("whenReady setup failed", err));
+  }
+
+  return teardown;
 }
 
 try {

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { reloadMainModule } from "../src/runtime/main.js";
 import { createPreloadBridge, shouldExposeBridge, type IpcRendererLike } from "../src/runtime/preload.js";
 import {
   injectUiScriptIntoHtml,
@@ -76,6 +77,31 @@ describe("protocolHook", () => {
 
     const jsRes = await registeredHandler!(new Request("t3code://app/assets/main.js"));
     expect(await jsRes.text()).toBe("console.log('asset');");
+
+    // Overwriting ui.js on disk is served immediately for cache-busted hot-reload URLs.
+    fs.writeFileSync(uiPath, "window.__testUi = 99;", "utf8");
+    const hotRes = await registeredHandler!(new Request("t3code://app/__contexthud/ui.js?v=0.1.1-123"));
+    expect(hotRes.status).toBe(200);
+    expect(hotRes.headers.get("cache-control")).toBe("no-store");
+    expect(await hotRes.text()).toBe("window.__testUi = 99;");
+  });
+
+  it("reloads a CommonJS main module from disk by evicting require cache", () => {
+    const dir = makeTempDir();
+    const modPath = path.join(dir, "main.cjs");
+    const key = "__contexthudReloadTestVal";
+    const g = globalThis as Record<string, unknown>;
+    delete g[key];
+
+    fs.writeFileSync(modPath, `globalThis.${key} = "v1";`, "utf8");
+    reloadMainModule(modPath);
+    expect(g[key]).toBe("v1");
+
+    fs.writeFileSync(modPath, `globalThis.${key} = "v2";`, "utf8");
+    reloadMainModule(modPath);
+    expect(g[key]).toBe("v2");
+
+    delete g[key];
   });
 });
 

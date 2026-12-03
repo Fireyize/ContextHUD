@@ -2,7 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { CONTEXTHUD_REPO, CONTEXTHUD_SHIM_VERSION } from "../shared/contract.js";
+import {
+  CONTEXTHUD_PRELOAD_VERSION,
+  CONTEXTHUD_REPO,
+  CONTEXTHUD_SHIM_VERSION,
+} from "../shared/contract.js";
 import { parseSemver } from "./semver.js";
 
 export const RELEASE_RUNTIME_FILES = ["main.cjs", "preload.cjs", "ui.js"] as const;
@@ -19,6 +23,7 @@ export interface ReleaseManifest {
   readonly version: string;
   readonly releasedAt: string;
   readonly minShimVersion: number;
+  readonly minPreloadVersion: number;
   readonly releaseUrl: string;
   readonly notes: string;
   readonly files: Readonly<Record<ReleaseRuntimeFile, ReleaseFileEntry>>;
@@ -70,6 +75,15 @@ export function validateReleaseManifest(
     throw new Error(`Invalid release manifest minShimVersion: ${String(minShimVersion)}`);
   }
 
+  const rawMinPreload = obj["minPreloadVersion"];
+  let minPreloadVersion = 1;
+  if (rawMinPreload !== undefined) {
+    if (typeof rawMinPreload !== "number" || !Number.isInteger(rawMinPreload) || rawMinPreload < 1) {
+      throw new Error(`Invalid release manifest minPreloadVersion: ${String(rawMinPreload)}`);
+    }
+    minPreloadVersion = rawMinPreload;
+  }
+
   const releaseUrl = typeof obj["releaseUrl"] === "string" ? obj["releaseUrl"].trim() : "";
   if (!releaseUrl || (!options.allowUntrustedHosts && !isTrustedReleaseUrl(releaseUrl))) {
     throw new Error(`Invalid or untrusted releaseUrl: ${releaseUrl}`);
@@ -111,6 +125,7 @@ export function validateReleaseManifest(
     version,
     releasedAt,
     minShimVersion,
+    minPreloadVersion,
     releaseUrl,
     notes,
     files: filesMap,
@@ -123,6 +138,7 @@ export function buildReleaseManifest(options: {
   readonly repo?: string;
   readonly notes?: string;
   readonly minShimVersion?: number;
+  readonly minPreloadVersion?: number;
   readonly releasedAt?: string;
 }): { readonly manifest: ReleaseManifest; readonly checksumsText: string } {
   if (!parseSemver(options.version)) {
@@ -156,6 +172,7 @@ export function buildReleaseManifest(options: {
     version: cleanVersion,
     releasedAt: options.releasedAt ?? new Date().toISOString(),
     minShimVersion: options.minShimVersion ?? CONTEXTHUD_SHIM_VERSION,
+    minPreloadVersion: options.minPreloadVersion ?? CONTEXTHUD_PRELOAD_VERSION,
     releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
     notes: options.notes ?? "",
     files,

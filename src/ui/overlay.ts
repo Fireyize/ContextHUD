@@ -1,6 +1,7 @@
 import {
   CONTEXTHUD_VERSION,
   DEFAULT_OVERLAY_SETTINGS,
+  VIRTUAL_ROUTES,
   type BarSize,
   type OverlayCorner,
   type OverlaySettings,
@@ -21,10 +22,19 @@ import {
 import { parseActiveThreadRoute } from "./route.js";
 import { OVERLAY_CSS } from "./styles.js";
 
+interface HotReloadUiState {
+  readonly popoverMode: PopoverMode;
+}
+
 declare global {
   interface Window {
     __contexthud?: ContextHudBridge;
     __contexthudMounted?: boolean;
+    __contexthudTeardown?: () => void;
+    __contexthudReloadState?: HotReloadUiState;
+    __contexthudAppliedReloadToken?: string;
+    __contexthudHistoryHooked?: boolean;
+    __contexthudOnHistoryChange?: (() => void) | null;
   }
 }
 
@@ -378,8 +388,12 @@ function renderUpdateSection(status: UpdateStatus, supported: boolean): string {
     tone = "ok";
     actionHtml = `<button class="update-btn primary" type="button" data-action="apply-update">${LUCIDE_ICONS.download}<span>Update</span></button>`;
   } else if (status.phase === "downloading") {
-    subText = status.latestVersion ? `Downloading & verifying v${status.latestVersion}…` : "Downloading update…";
+    subText = status.latestVersion ? `Updating to v${status.latestVersion}…` : "Updating…";
     actionHtml = `<button class="update-btn primary" type="button" disabled>Updating…</button>`;
+  } else if (status.phase === "updated") {
+    subText = "Updated live · no restart needed";
+    tone = "ok";
+    actionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Check</span></button>`;
   } else if (status.phase === "staged" && status.latestVersion) {
     subText = `v${status.latestVersion} verified · restart to apply`;
     tone = "ok";
@@ -396,7 +410,8 @@ function renderUpdateSection(status: UpdateStatus, supported: boolean): string {
   }
 
   const releaseLinkHtml =
-    status.releaseUrl && (status.phase === "available" || status.phase === "staged")
+    status.releaseUrl &&
+    (status.phase === "available" || status.phase === "staged" || status.phase === "updated")
       ? `<a class="update-link" href="${escapeHtml(status.releaseUrl)}" target="_blank" rel="noreferrer">View release notes</a>`
       : "";
 
@@ -973,7 +988,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
   const updaterSupported = typeof bridge.checkForUpdates === "function";
   let updateStatus: UpdateStatus = {
     phase: "idle",
-    currentVersion: bridge.version || CONTEXTHUD_VERSION,
+    currentVersion: CONTEXTHUD_VERSION,
     latestVersion: null,
     releaseUrl: null,
     notes: null,
@@ -981,7 +996,9 @@ function mountOverlay(bridge: ContextHudBridge): void {
     error: null,
     minShimVersion: null,
   };
-  let popoverMode: PopoverMode = "none";
+  const restoredState = window.__contexthudReloadState;
+  delete window.__contexthudReloadState;
+  let popoverMode: PopoverMode = restoredState?.popoverMode ?? "none";
   let popoverAlign: PopoverAlign = "end";
   let popoverTrigger: PopoverTrigger = null;
   let popoverClickRatio = 0.5;
@@ -1535,7 +1552,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
         })
       : null;
 
-  window.setInterval(() => {
+  const anchorInterval = window.setInterval(() => {
     if (host.style.display !== "none" && isComposerCorner(settings.corner)) {
       runAnchorCheck();
     }
@@ -1548,13 +1565,104 @@ function mountOverlay(bridge: ContextHudBridge): void {
     const sc = buildSmartCacheViewModel(snapshot.smartCache, Date.now());
     syncCacheDom(sc);
   };
-  window.setInterval(tickSmartCache, 1000);
+  const cacheInterval = window.setInterval(tickSmartCache, 1000);
+
+  let tornDown = false;
+  const listenerAbort = new AbortController();
+  const { signal } = listenerAbort;
+  let mutationObserver: MutationObserver | null = null;
+  let unsubSnapshot: (() => void) | null = null;
+  let unsubUpdateStatus: (() => void) | null = null;
+  let onHistoryChange: (() => void) | null = null;
+
+  const teardown = (): void => {
+    if (tornDown) return;
+    tornDown = true;
+    cancelBarAnim();
+    if (shimmerTimer) {
+      clearTimeout(shimmerTimer);
+      shimmerTimer = null;
+    }
+    if (noticeTimer) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+    if (anchorRaf !== null) {
+      window.cancelAnimationFrame(anchorRaf);
+      anchorRaf = null;
+    }
+    if (anchorGlideRaf !== null) {
+      window.cancelAnimationFrame(anchorGlideRaf);
+      anchorGlideRaf = null;
+    }
+    window.clearInterval(anchorInterval);
+    window.clearInterval(cacheInterval);
+    resizeObserver?.disconnect();
+    mutationObserver?.disconnect();
+    mutationObserver = null;
+    listenerAbort.abort();
+    unsubSnapshot?.();
+    unsubSnapshot = null;
+    unsubUpdateStatus?.();
+    unsubUpdateStatus = null;
+    if (onHistoryChange && window.__contexthudOnHistoryChange === onHistoryChange) {
+      window.__contexthudOnHistoryChange = null;
+    }
+    host.remove();
+    window.__contexthudMounted = false;
+    if (window.__contexthudTeardown === teardown) {
+      delete window.__contexthudTeardown;
+    }
+  };
+  window.__contexthudTeardown = teardown;
+
+  const maybeHotReloadUi = (status: UpdateStatus): boolean => {
+    if (tornDown || status.phase !== "updated" || !status.hotReloadToken) return false;
+    if (status.currentVersion === CONTEXTHUD_VERSION) {
+      window.__contexthudAppliedReloadToken = status.hotReloadToken;
+      return false;
+    }
+    if (window.__contexthudAppliedReloadToken === status.hotReloadToken) return false;
+
+    window.__contexthudAppliedReloadToken = status.hotReloadToken;
+    window.__contexthudReloadState = { popoverMode };
+    teardown();
+    void bridge.unsubscribe().catch(() => {});
+
+    document
+      .querySelectorAll<HTMLScriptElement>("script[data-contexthud-hot-reload]")
+      .forEach((prev) => prev.remove());
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      `script[src*="${VIRTUAL_ROUTES.uiScript}"]`,
+    );
+    const nextScript = document.createElement("script");
+    nextScript.dataset["contexthudHotReload"] = status.hotReloadToken;
+    if (existingScript?.nonce) nextScript.nonce = existingScript.nonce;
+    nextScript.src = `${window.location.protocol}//${window.location.host}${VIRTUAL_ROUTES.uiScript}?v=${encodeURIComponent(status.hotReloadToken)}`;
+    nextScript.async = true;
+    nextScript.onerror = () => {
+      nextScript.remove();
+      if (!window.__contexthudMounted) {
+        mountOverlay(bridge);
+      }
+    };
+    (document.head ?? document.documentElement)?.appendChild(nextScript);
+    return true;
+  };
+
+  const applyIncomingUpdateStatus = (next: UpdateStatus): void => {
+    if (tornDown) return;
+    if (maybeHotReloadUi(next)) return;
+    updateStatus = next;
+    renderAll();
+  };
 
   const persistSettings = (patch: Partial<OverlaySettings>, fullRender: boolean): void => {
     settings = { ...settings, ...patch };
     if (fullRender) renderAll();
     else renderBarOnly();
     void bridge.setSettings(patch).then((saved) => {
+      if (tornDown) return;
       settings = saved;
       if (popoverMode !== "settings") {
         renderAll();
@@ -1667,6 +1775,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
       settings = { ...settings, barSize: value };
       root.setAttribute("data-bar-size", value);
       void bridge.setSettings({ barSize: value }).then((saved) => {
+        if (tornDown) return;
         settings = saved;
         root.setAttribute("data-bar-size", saved.barSize);
       });
@@ -1691,15 +1800,13 @@ function mountOverlay(bridge: ContextHudBridge): void {
       updateStatus = { ...updateStatus, phase: "checking", error: null };
       renderPopoverOnly();
       void bridge.checkForUpdates().then((next) => {
-        updateStatus = next;
-        renderAll();
+        applyIncomingUpdateStatus(next);
       });
     } else if (action === "apply-update" && bridge.applyUpdate) {
       updateStatus = { ...updateStatus, phase: "downloading", error: null };
       renderPopoverOnly();
       void bridge.applyUpdate().then((next) => {
-        updateStatus = next;
-        renderAll();
+        applyIncomingUpdateStatus(next);
       });
     } else if (action === "relaunch-app" && bridge.relaunchApp) {
       void bridge.relaunchApp();
@@ -1707,28 +1814,38 @@ function mountOverlay(bridge: ContextHudBridge): void {
   });
 
   // Close open popover when clicking outside the overlay or pressing Escape.
-  document.addEventListener("pointerdown", (event) => {
-    if (popoverMode === "none") return;
-    const path = event.composedPath();
-    if (!path.includes(host)) {
-      popoverMode = "none";
-      popoverTrigger = null;
-      renderAll();
-    }
-  });
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (popoverMode === "none") return;
+      const path = event.composedPath();
+      if (!path.includes(host)) {
+        popoverMode = "none";
+        popoverTrigger = null;
+        renderAll();
+      }
+    },
+    { signal },
+  );
 
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && popoverMode !== "none") {
-      popoverMode = "none";
-      popoverTrigger = null;
-      renderAll();
-    }
-  });
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape" && popoverMode !== "none") {
+        popoverMode = "none";
+        popoverTrigger = null;
+        renderAll();
+      }
+    },
+    { signal },
+  );
 
   const syncRoute = (): void => {
+    if (tornDown) return;
     const parsed = parseActiveThreadRoute(window.location);
     const nextThreadId = parsed?.threadId ?? null;
     if (nextThreadId === activeThreadId) return;
+    const prevThreadId = activeThreadId;
     activeThreadId = nextThreadId;
     lastAnimatedThreadId = null;
     displayedPct = null;
@@ -1738,8 +1855,10 @@ function mountOverlay(bridge: ContextHudBridge): void {
     completedOpen = false;
     lastSubDockDataSig = "";
     compactNotice = null;
-    popoverMode = "none";
-    popoverTrigger = null;
+    if (prevThreadId !== null || !nextThreadId) {
+      popoverMode = "none";
+      popoverTrigger = null;
+    }
 
     if (!nextThreadId) {
       snapshot = null;
@@ -1749,15 +1868,15 @@ function mountOverlay(bridge: ContextHudBridge): void {
     }
 
     void bridge.subscribe(nextThreadId).then((initial) => {
-      if (activeThreadId !== nextThreadId) return;
+      if (tornDown || activeThreadId !== nextThreadId) return;
       snapshot = initial;
       if (popoverMode === "settings") renderBarOnly();
       else renderAll();
     });
   };
 
-  bridge.onSnapshotUpdate((event) => {
-    if (event.threadId !== activeThreadId) return;
+  unsubSnapshot = bridge.onSnapshotUpdate((event) => {
+    if (tornDown || event.threadId !== activeThreadId) return;
     snapshot = event.snapshot;
     if (popoverMode === "settings") {
       renderBarOnly();
@@ -1767,9 +1886,8 @@ function mountOverlay(bridge: ContextHudBridge): void {
   });
 
   if (bridge.onUpdateStatus) {
-    bridge.onUpdateStatus((next) => {
-      updateStatus = next;
-      renderAll();
+    unsubUpdateStatus = bridge.onUpdateStatus((next) => {
+      applyIncomingUpdateStatus(next);
     });
   }
 
@@ -1777,64 +1895,96 @@ function mountOverlay(bridge: ContextHudBridge): void {
     void bridge
       .getUpdateStatus()
       .then((initial) => {
-        updateStatus = initial;
-        renderAll();
+        applyIncomingUpdateStatus(initial);
       })
       .catch(() => {});
   }
 
-  const wrapHistory = (method: "pushState" | "replaceState"): void => {
-    const original = history[method].bind(history);
-    history[method] = (...args: Parameters<History["pushState"]>) => {
-      original(...args);
+  onHistoryChange = (): void => {
+    syncRoute();
+    scheduleAnchor();
+  };
+  window.__contexthudOnHistoryChange = onHistoryChange;
+  if (!window.__contexthudHistoryHooked) {
+    window.__contexthudHistoryHooked = true;
+    const wrapHistory = (method: "pushState" | "replaceState"): void => {
+      const original = history[method].bind(history);
+      history[method] = (...args: Parameters<History["pushState"]>) => {
+        original(...args);
+        window.__contexthudOnHistoryChange?.();
+      };
+    };
+    wrapHistory("pushState");
+    wrapHistory("replaceState");
+  }
+  window.addEventListener(
+    "hashchange",
+    () => {
       syncRoute();
       scheduleAnchor();
-    };
-  };
-  wrapHistory("pushState");
-  wrapHistory("replaceState");
-  window.addEventListener("hashchange", () => {
-    syncRoute();
-    scheduleAnchor();
+    },
+    { signal },
+  );
+  window.addEventListener(
+    "popstate",
+    () => {
+      syncRoute();
+      scheduleAnchor();
+    },
+    { signal },
+  );
+  window.addEventListener(
+    "resize",
+    () => {
+      scheduleAnchor();
+      startAnchorGlide(260);
+    },
+    { signal },
+  );
+  document.addEventListener("transitionrun", () => startAnchorGlide(480), {
+    capture: true,
+    passive: true,
+    signal,
   });
-  window.addEventListener("popstate", () => {
-    syncRoute();
-    scheduleAnchor();
+  document.addEventListener("transitionend", () => scheduleAnchor(), {
+    capture: true,
+    passive: true,
+    signal,
   });
-  window.addEventListener("resize", () => {
-    scheduleAnchor();
-    startAnchorGlide(260);
-  });
-  document.addEventListener("transitionrun", () => startAnchorGlide(480), { capture: true, passive: true });
-  document.addEventListener("transitionend", () => scheduleAnchor(), { capture: true, passive: true });
   document.addEventListener(
     "pointermove",
     (e) => {
       if (e.buttons !== 0) scheduleAnchor();
     },
-    { capture: true, passive: true },
+    { capture: true, passive: true, signal },
   );
-  document.addEventListener("pointerup", () => startAnchorGlide(320), { capture: true, passive: true });
+  document.addEventListener("pointerup", () => startAnchorGlide(320), {
+    capture: true,
+    passive: true,
+    signal,
+  });
 
   if (typeof MutationObserver !== "undefined" && document.body) {
-    const mo = new MutationObserver(() => {
+    mutationObserver = new MutationObserver(() => {
       syncRoute();
       if (isComposerCorner(settings.corner)) {
         scheduleAnchor();
         startAnchorGlide(300);
       }
     });
-    mo.observe(document.body, { childList: true, subtree: true });
+    mutationObserver.observe(document.body, { childList: true, subtree: true });
   }
 
   void bridge
     .getSettings()
     .then((loaded) => {
+      if (tornDown) return;
       settings = loaded;
       renderAll();
       syncRoute();
     })
     .catch(() => {
+      if (tornDown) return;
       renderAll();
       syncRoute();
     });
