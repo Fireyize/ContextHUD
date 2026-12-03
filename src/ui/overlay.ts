@@ -20,6 +20,7 @@ import {
   type SmartCacheViewModel,
 } from "./model.js";
 import { parseActiveThreadRoute } from "./route.js";
+import { attachSpecularRim, type SpecularHandle } from "./specular.js";
 import {
   renderStatusMarkMarkup,
   StatusMarkController,
@@ -371,6 +372,37 @@ function renderSubagentsSideDock(
   `;
 }
 
+const PRESET_CAP_VALUES = new Set<string>(["", "200000", "400000", "500000", "1000000"]);
+const MIN_CUSTOM_CAP = 10_000;
+const MAX_CUSTOM_CAP = 10_000_000;
+
+export function parseCustomCapInput(raw: string): number | null | "invalid" {
+  const cleaned = raw.trim().replace(/[\s,_]/g, "");
+  if (cleaned.length === 0) return null;
+  const match = /^(\d+(?:\.\d+)?)([km])?$/i.exec(cleaned);
+  if (!match) return "invalid";
+  const base = Number.parseFloat(match[1] ?? "");
+  if (!Number.isFinite(base)) return "invalid";
+  const suffix = (match[2] ?? "").toLowerCase();
+  const multiplier = suffix === "m" ? 1_000_000 : suffix === "k" ? 1_000 : 1;
+  const tokens = Math.round(base * multiplier);
+  if (!Number.isFinite(tokens) || tokens < MIN_CUSTOM_CAP || tokens > MAX_CUSTOM_CAP) {
+    return "invalid";
+  }
+  return tokens;
+}
+
+export function formatCapInput(tokens: number | null): string {
+  if (tokens === null) return "";
+  if (tokens >= 1_000_000 && tokens % 100_000 === 0) {
+    return `${tokens / 1_000_000}M`;
+  }
+  if (tokens >= 1_000 && tokens % 1_000 === 0) {
+    return `${tokens / 1_000}k`;
+  }
+  return String(tokens);
+}
+
 function hasPendingUpdateBadge(status: UpdateStatus): boolean {
   return status.phase === "available" || status.phase === "staged";
 }
@@ -383,6 +415,20 @@ export function isUpdateFeatured(status: UpdateStatus): boolean {
     status.phase === "updated" ||
     status.phase === "shim_required"
   );
+}
+
+export function renderUpdateJumpCue(status: UpdateStatus, supported: boolean): string {
+  if (!supported) return "";
+  if (status.phase === "available" && status.latestVersion) {
+    return `<button class="update-jump-pill" type="button" data-action="scroll-to-updates" data-update-jump="true"><span class="update-jump-dot" aria-hidden="true"></span><span class="update-jump-text">v${escapeHtml(status.latestVersion)} is ready</span><span class="update-jump-hint">Scroll to update ${LUCIDE_ICONS.arrowDown}</span></button>`;
+  }
+  if (status.phase === "staged" && status.latestVersion) {
+    return `<button class="update-jump-pill" type="button" data-action="scroll-to-updates" data-update-jump="true"><span class="update-jump-dot" aria-hidden="true"></span><span class="update-jump-text">v${escapeHtml(status.latestVersion)} ready to apply</span><span class="update-jump-hint">Scroll down ${LUCIDE_ICONS.arrowDown}</span></button>`;
+  }
+  if (status.phase === "shim_required" && status.latestVersion) {
+    return `<button class="update-jump-pill" type="button" data-action="scroll-to-updates" data-update-jump="true" data-tone="err"><span class="update-jump-dot" aria-hidden="true"></span><span class="update-jump-text">v${escapeHtml(status.latestVersion)} needs reinstall</span><span class="update-jump-hint">Details ${LUCIDE_ICONS.arrowDown}</span></button>`;
+  }
+  return "";
 }
 
 export function updatePhaseToStatusMark(phase: UpdateStatus["phase"]): StatusMarkState {
@@ -418,10 +464,10 @@ export function renderUpdateSection(
   } else if (status.phase === "available" && status.latestVersion) {
     subText = `v${status.latestVersion} is ready`;
     tone = "ok";
-    ctaActionHtml = `<button class="update-cta-btn" type="button" data-action="apply-update"><span class="update-cta-emoji" aria-hidden="true">✨</span><span>Update to v${escapeHtml(status.latestVersion)}</span></button>`;
+    ctaActionHtml = `<button class="update-cta-btn" type="button" data-action="apply-update">${LUCIDE_ICONS.download}<span>Update to v${escapeHtml(status.latestVersion)}</span></button>`;
   } else if (status.phase === "downloading") {
     subText = status.latestVersion ? `Updating to v${status.latestVersion}…` : "Updating…";
-    ctaActionHtml = `<button class="update-cta-btn" type="button" disabled><span class="update-cta-emoji" aria-hidden="true">⚡</span><span>Updating…</span></button>`;
+    ctaActionHtml = `<button class="update-cta-btn" type="button" disabled><span class="update-cta-spin" aria-hidden="true">${LUCIDE_ICONS.refresh}</span><span>Updating…</span></button>`;
   } else if (status.phase === "updated") {
     subText = `Updated to v${status.currentVersion}`;
     tone = "ok";
@@ -429,12 +475,12 @@ export function renderUpdateSection(
   } else if (status.phase === "staged" && status.latestVersion) {
     subText = `v${status.latestVersion} ready · restart to finish`;
     tone = "ok";
-    ctaActionHtml = `<button class="update-cta-btn" type="button" data-action="relaunch-app"><span class="update-cta-emoji" aria-hidden="true">🔄</span><span>Restart to apply v${escapeHtml(status.latestVersion)}</span></button>`;
+    ctaActionHtml = `<button class="update-cta-btn" type="button" data-action="relaunch-app">${LUCIDE_ICONS.refresh}<span>Restart to apply v${escapeHtml(status.latestVersion)}</span></button>`;
   } else if (status.phase === "shim_required" && status.latestVersion) {
     subText = `v${status.latestVersion} needs installer re-run`;
     tone = "err";
     const href = status.releaseUrl || `${GITHUB_URL}/releases/latest`;
-    ctaActionHtml = `<a class="update-cta-btn" href="${escapeHtml(href)}" target="_blank" rel="noreferrer"><span class="update-cta-emoji" aria-hidden="true">📦</span><span>Open release</span></a>`;
+    ctaActionHtml = `<a class="update-cta-btn" href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${LUCIDE_ICONS.arrowUpRight}<span>Open release</span></a>`;
   } else if (status.phase === "error") {
     subText = status.error || "Update check failed";
     tone = "err";
@@ -500,18 +546,21 @@ function renderSettingsPopover(
     { value: "1000000", label: "1M" },
   ];
 
+  const capStr = String(settings.customAutoCompactTokens ?? "");
+  const isCustomCap = settings.customAutoCompactTokens !== null && !PRESET_CAP_VALUES.has(capStr);
+  const customCapValue = isCustomCap ? formatCapInput(settings.customAutoCompactTokens) : "";
   const cacheStyleOpacity = settings.showSmartCache ? "" : ` style="opacity:0.45;"`;
-  const featuredUpdate = updaterSupported && isUpdateFeatured(updateStatus);
+  const updateJumpHtml = renderUpdateJumpCue(updateStatus, updaterSupported);
   const updateHtml = renderUpdateSection(updateStatus, updaterSupported, markStateOverride);
 
   return `
     <div class="popover" data-settings-popover="true" role="dialog" aria-label="ContextHUD settings">
       <div class="pop-header">
-        <div class="pop-title">Bar Settings</div>
+        <div class="pop-title">Settings</div>
         <button class="icon-btn" type="button" data-action="close-popover" title="Close">${LUCIDE_ICONS.close}</button>
       </div>
       <div class="pop-body">
-        <div data-update-slot="top">${featuredUpdate ? updateHtml : ""}</div>
+        <div data-update-jump-slot>${updateJumpHtml}</div>
         <div class="settings-group">
           <div class="settings-group-title">Display</div>
           <div class="settings-card">
@@ -632,27 +681,31 @@ function renderSettingsPopover(
                 ${caps
                   .map(
                     (c) =>
-                      `<button class="seg-btn" type="button" data-action="set-cap" data-value="${c.value}" aria-pressed="${String(settings.customAutoCompactTokens ?? "") === c.value}">${c.label}</button>`,
+                      `<button class="seg-btn" type="button" data-action="set-cap" data-value="${c.value}" aria-pressed="${capStr === c.value}">${c.label}</button>`,
                   )
                   .join("")}
               </div>
+              <div class="custom-cap-row">
+                <input class="custom-cap-input num" type="text" inputmode="decimal" data-custom-cap-input${isCustomCap ? ' data-active="true"' : ""} placeholder="Custom (e.g. 180k, 1.5M)" value="${escapeHtml(customCapValue)}" aria-label="Custom token cap" />
+                <button class="custom-cap-apply" type="button" data-action="apply-custom-cap">Apply</button>
+              </div>
+              <div class="custom-cap-error" data-custom-cap-error hidden></div>
             </div>
           </div>
         </div>
 
-        <div data-update-slot="bottom">${featuredUpdate ? "" : updateHtml}</div>
+        <div data-update-slot="bottom">${updateHtml}</div>
 
         <a class="github-btn" data-github-cta="true" href="${GITHUB_URL}" target="_blank" rel="noreferrer">
-          <span class="github-btn-spot" aria-hidden="true"></span>
-          <span class="github-btn-border" aria-hidden="true"></span>
-          <span class="github-btn-content">
-            <span class="github-btn-emoji" aria-hidden="true">🌟</span>
+          <canvas class="github-btn-canvas" aria-hidden="true"></canvas>
+          <span class="github-btn-left">
+            <span class="github-btn-star" aria-hidden="true">${LUCIDE_ICONS.star}</span>
             <span class="github-btn-copy">
               <span class="github-btn-title">Star ContextHUD on GitHub</span>
-              <span class="github-btn-sub">Built solo &amp; free — a star makes my day ✨</span>
+              <span class="github-btn-sub">Free and open source, built solo 😊</span>
             </span>
-            <span class="github-btn-arrow" aria-hidden="true">↗</span>
           </span>
+          <span class="github-btn-arrow" aria-hidden="true">${LUCIDE_ICONS.arrowUpRight}</span>
         </a>
       </div>
     </div>
@@ -1054,7 +1107,9 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   let preserveRestoredPopover = popoverMode !== "none";
   let awaitingInitialSnapshot = true;
   let pendingHotReloadCelebration = Boolean(restoredState?.fromHotReload);
+  let pendingScrollToUpdates = Boolean(restoredState?.fromHotReload);
   let updateMark: StatusMarkController | null = null;
+  let githubSpecular: SpecularHandle | null = null;
   let celebrationTimer: ReturnType<typeof setTimeout> | null = null;
   let popoverAlign: PopoverAlign = "end";
   let popoverTrigger: PopoverTrigger = null;
@@ -1217,6 +1272,44 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     updateMark = null;
   };
 
+  const destroyGithubSpecular = (): void => {
+    githubSpecular?.destroy();
+    githubSpecular = null;
+  };
+
+  const syncGithubSpecular = (): void => {
+    const cta = popoverSlot.querySelector<HTMLElement>('[data-github-cta="true"]');
+    const canvas = cta?.querySelector<HTMLCanvasElement>(".github-btn-canvas") ?? null;
+    if (!cta || !canvas) {
+      destroyGithubSpecular();
+      return;
+    }
+    if (githubSpecular && githubSpecular.element === cta) return;
+    destroyGithubSpecular();
+    githubSpecular = attachSpecularRim(cta, canvas, {
+      radius: 10,
+      intensity: 1.0,
+      idleIntensity: 0.3,
+      shineSize: 11,
+      shineFade: 36,
+      thickness: 1.25,
+      glow: 1.05,
+      proximity: 230,
+    });
+  };
+
+  const scrollSettingsToUpdates = (smooth: boolean): void => {
+    const popBody = popoverSlot.querySelector<HTMLElement>(".pop-body");
+    if (!popBody) return;
+    const targetTop = Math.max(0, popBody.scrollHeight - popBody.clientHeight);
+    const dest = targetTop > 0 ? targetTop : popBody.scrollHeight;
+    if (smooth && typeof popBody.scrollTo === "function") {
+      popBody.scrollTo({ top: dest, behavior: "smooth" });
+    } else {
+      popBody.scrollTop = dest;
+    }
+  };
+
   const triggerHotReloadCelebration = (mark: StatusMarkController): void => {
     pendingHotReloadCelebration = false;
     mark.setState("running");
@@ -1260,20 +1353,19 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     if (popoverMode !== "settings") return false;
     const settingsPop = popoverSlot.querySelector<HTMLElement>('[data-settings-popover="true"]');
     if (!settingsPop) return false;
-    const topSlot = settingsPop.querySelector<HTMLElement>('[data-update-slot="top"]');
+    const jumpSlot = settingsPop.querySelector<HTMLElement>("[data-update-jump-slot]");
     const bottomSlot = settingsPop.querySelector<HTMLElement>('[data-update-slot="bottom"]');
-    if (!topSlot || !bottomSlot) return false;
+    if (!bottomSlot) return false;
 
-    const wasFeatured = topSlot.childElementCount > 0;
-    const featured = updaterSupported && isUpdateFeatured(updateStatus);
     const markOverride: StatusMarkState | undefined =
       pendingHotReloadCelebration && updateStatus.phase === "updated" ? "running" : undefined;
-    const html = renderUpdateSection(updateStatus, updaterSupported, markOverride);
-    topSlot.innerHTML = featured ? html : "";
-    bottomSlot.innerHTML = featured ? "" : html;
-    if (featured && !wasFeatured) {
-      const popBody = settingsPop.querySelector<HTMLElement>(".pop-body");
-      if (popBody) popBody.scrollTop = 0;
+    if (jumpSlot) {
+      jumpSlot.innerHTML = renderUpdateJumpCue(updateStatus, updaterSupported);
+    }
+    bottomSlot.innerHTML = renderUpdateSection(updateStatus, updaterSupported, markOverride);
+    if (pendingScrollToUpdates && updateStatus.phase === "updated") {
+      pendingScrollToUpdates = false;
+      scrollSettingsToUpdates(false);
     }
     syncUpdateMark();
     return true;
@@ -1285,6 +1377,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   const hideAll = (clearPopover = true): void => {
     cancelBarAnim();
     destroyUpdateMark();
+    destroyGithubSpecular();
     host.style.display = "none";
     if (clearPopover) {
       popoverMode = "none";
@@ -1605,6 +1698,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       (isComposerCorner(settings.corner) && !composerAnchored)
     ) {
       destroyUpdateMark();
+      destroyGithubSpecular();
       popoverSlot.innerHTML = "";
       return;
     }
@@ -1625,6 +1719,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       const existingMark = updateMark;
       const markOverride: StatusMarkState | undefined =
         pendingHotReloadCelebration && updateStatus.phase === "updated" ? "running" : undefined;
+      destroyGithubSpecular();
       popoverSlot.innerHTML = renderSettingsPopover(
         settings,
         updateStatus,
@@ -1635,8 +1730,10 @@ export function mountOverlay(bridge: ContextHudBridge): void {
         updateMark = existingMark;
       }
       syncUpdateMark();
+      syncGithubSpecular();
     } else {
       destroyUpdateMark();
+      destroyGithubSpecular();
       const sideDockShowing =
         composerAnchored &&
         sideDockRoom &&
@@ -1654,7 +1751,10 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     preserveRestoredPopover = false;
 
     const nextBody = popoverSlot.querySelector<HTMLElement>(".pop-body");
-    if (nextBody && prevScrollTop > 0) {
+    if (popoverMode === "settings" && pendingScrollToUpdates && updateStatus.phase === "updated") {
+      pendingScrollToUpdates = false;
+      scrollSettingsToUpdates(false);
+    } else if (nextBody && prevScrollTop > 0) {
       nextBody.scrollTop = prevScrollTop;
     }
   };
@@ -1733,6 +1833,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     tornDown = true;
     cancelBarAnim();
     destroyUpdateMark();
+    destroyGithubSpecular();
     if (shimmerTimer) {
       clearTimeout(shimmerTimer);
       shimmerTimer = null;
@@ -1827,6 +1928,42 @@ export function mountOverlay(bridge: ContextHudBridge): void {
         renderAll();
       }
     });
+  };
+
+  const applyCustomCapFromInput = (): void => {
+    const input = popoverSlot.querySelector<HTMLInputElement>("[data-custom-cap-input]");
+    const errEl = popoverSlot.querySelector<HTMLElement>("[data-custom-cap-error]");
+    if (!input) return;
+    const parsed = parseCustomCapInput(input.value);
+    if (parsed === "invalid") {
+      input.setAttribute("data-invalid", "true");
+      if (errEl) {
+        errEl.textContent = "Enter 10k to 10M (e.g. 180k or 1.5M)";
+        errEl.removeAttribute("hidden");
+      }
+      return;
+    }
+
+    input.removeAttribute("data-invalid");
+    if (errEl) {
+      errEl.textContent = "";
+      errEl.setAttribute("hidden", "");
+    }
+
+    const capStr = String(parsed ?? "");
+    const isPreset = parsed === null || PRESET_CAP_VALUES.has(capStr);
+    const group = popoverSlot.querySelector<HTMLElement>('[data-seg-group="customCap"]');
+    group?.querySelectorAll<HTMLElement>(".seg-btn").forEach((b) => {
+      b.setAttribute("aria-pressed", String((b.dataset["value"] ?? "") === capStr));
+    });
+    if (isPreset) {
+      input.value = "";
+      input.removeAttribute("data-active");
+    } else {
+      input.value = formatCapInput(parsed);
+      input.setAttribute("data-active", "true");
+    }
+    persistSettings({ customAutoCompactTokens: parsed }, false);
   };
 
   root.addEventListener("click", (event) => {
@@ -1956,7 +2093,22 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       const customAutoCompactTokens = raw.length > 0 ? Number.parseInt(raw, 10) : null;
       const group = target.closest("[data-seg-group]");
       group?.querySelectorAll(".seg-btn").forEach((b) => b.setAttribute("aria-pressed", String(b === target)));
+      const input = popoverSlot.querySelector<HTMLInputElement>("[data-custom-cap-input]");
+      if (input) {
+        input.value = "";
+        input.removeAttribute("data-active");
+        input.removeAttribute("data-invalid");
+      }
+      const errEl = popoverSlot.querySelector<HTMLElement>("[data-custom-cap-error]");
+      if (errEl) {
+        errEl.textContent = "";
+        errEl.setAttribute("hidden", "");
+      }
       persistSettings({ customAutoCompactTokens }, false);
+    } else if (action === "apply-custom-cap") {
+      applyCustomCapFromInput();
+    } else if (action === "scroll-to-updates") {
+      scrollSettingsToUpdates(true);
     } else if (action === "check-update" && bridge.checkForUpdates) {
       updateStatus = { ...updateStatus, phase: "checking", error: null };
       if (!renderUpdateSectionInPlace()) renderPopoverOnly();
@@ -1974,24 +2126,13 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     }
   });
 
-  root.addEventListener("pointermove", (event) => {
-    const cta = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-github-cta="true"]');
-    if (!cta) return;
-    const rect = cta.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
-    const y = Math.max(0, Math.min(rect.height, event.clientY - rect.top));
-    cta.style.setProperty("--mx", `${x.toFixed(1)}px`);
-    cta.style.setProperty("--my", `${y.toFixed(1)}px`);
-    cta.setAttribute("data-hover", "true");
-  });
-
-  root.addEventListener("pointerout", (event) => {
-    const cta = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-github-cta="true"]');
-    if (!cta) return;
-    const related = event.relatedTarget as Node | null;
-    if (related && cta.contains(related)) return;
-    cta.removeAttribute("data-hover");
+  root.addEventListener("keydown", (event) => {
+    const target = event.target as HTMLElement | null;
+    if (!target || !target.hasAttribute("data-custom-cap-input")) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      applyCustomCapFromInput();
+    }
   });
 
   // Close open popover when clicking outside the overlay or pressing Escape.

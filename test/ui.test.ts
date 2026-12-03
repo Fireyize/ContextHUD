@@ -11,8 +11,11 @@ import {
 import type { ThreadSnapshot } from "../src/telemetry/types.js";
 import { buildOverlayViewModel, buildSmartCacheViewModel, getContextSeverity } from "../src/ui/model.js";
 import {
+  formatCapInput,
   isUpdateFeatured,
   mountOverlay,
+  parseCustomCapInput,
+  renderUpdateJumpCue,
   renderUpdateSection,
   updatePhaseToStatusMark,
 } from "../src/ui/overlay.js";
@@ -274,28 +277,51 @@ describe("Updates card & StatusMark", () => {
     expect(isUpdateFeatured({ ...baseStatus, phase: "updated", latestVersion: "0.1.2" })).toBe(true);
   });
 
-  it("renders clean Updates copy without redundant disclaimer and shows full-width CTA when available", () => {
+  it("renders clean Updates copy with Lucide icons and no system emojis on action CTAs", () => {
     const idleHtml = renderUpdateSection(baseStatus, true);
     expect(idleHtml).toContain("Updates");
     expect(idleHtml).toContain("status-mark");
     expect(idleHtml).not.toContain("never auto-updates");
 
-    const availableHtml = renderUpdateSection(
-      {
-        ...baseStatus,
-        phase: "available",
-        latestVersion: "0.1.2",
-        releaseUrl: "https://github.com/Fireyize/ContextHUD/releases/tag/v0.1.2",
-      },
-      true,
-    );
+    const availableStatus: UpdateStatus = {
+      ...baseStatus,
+      phase: "available",
+      latestVersion: "0.1.3",
+      releaseUrl: "https://github.com/Fireyize/ContextHUD/releases/tag/v0.1.3",
+    };
+    const availableHtml = renderUpdateSection(availableStatus, true);
     expect(availableHtml).toContain('data-featured="true"');
     expect(availableHtml).toContain("update-cta-btn");
-    expect(availableHtml).toContain("Update to v0.1.2");
+    expect(availableHtml).toContain("Update to v0.1.3");
+    expect(availableHtml).toContain("<svg");
+    expect(availableHtml).not.toMatch(/[✨⚡🔄📦]/u);
+
+    const jumpHtml = renderUpdateJumpCue(availableStatus, true);
+    expect(jumpHtml).toContain('data-action="scroll-to-updates"');
+    expect(jumpHtml).toContain("v0.1.3 is ready");
+    expect(renderUpdateJumpCue(baseStatus, true)).toBe("");
 
     const mark = renderStatusMarkMarkup({ status: "running", size: 18 });
     expect(mark).toContain('data-status="running"');
     expect(mark).toContain('data-indeterminate=""');
+  });
+
+  it("parses and formats custom token cap shorthand cleanly", () => {
+    expect(parseCustomCapInput("")).toBeNull();
+    expect(parseCustomCapInput("   ")).toBeNull();
+    expect(parseCustomCapInput("180k")).toBe(180_000);
+    expect(parseCustomCapInput("180K")).toBe(180_000);
+    expect(parseCustomCapInput("1.5m")).toBe(1_500_000);
+    expect(parseCustomCapInput("250,000")).toBe(250_000);
+    expect(parseCustomCapInput("10000")).toBe(10_000);
+    expect(parseCustomCapInput("9999")).toBe("invalid");
+    expect(parseCustomCapInput("20M")).toBe("invalid");
+    expect(parseCustomCapInput("abc")).toBe("invalid");
+
+    expect(formatCapInput(null)).toBe("");
+    expect(formatCapInput(180_000)).toBe("180k");
+    expect(formatCapInput(1_500_000)).toBe("1.5M");
+    expect(formatCapInput(123_456)).toBe("123456");
   });
 });
 
@@ -397,7 +423,10 @@ function parseMiniHtml(html: string): FakeElement[] {
       const val = attrMatch[2] ?? "";
       if (name === "class") el.className = val;
       else if (name === "id") el.id = val;
-      else el.setAttribute(name, val);
+      else if (name === "value" && lowerTag === "input") {
+        el.value = val;
+        el.setAttribute(name, val);
+      } else el.setAttribute(name, val);
     }
     const parent = stack[stack.length - 1];
     if (parent) parent.appendChild(el);
@@ -414,11 +443,33 @@ class FakeElement {
   readonly style = new FakeStyle();
   readonly attrs = new Map<string, string>();
   readonly children: FakeElement[] = [];
+  readonly classList = {
+    add: (cls: string): void => {
+      const set = new Set(this.className.split(/\s+/).filter(Boolean));
+      set.add(cls);
+      this.className = [...set].join(" ");
+    },
+    remove: (cls: string): void => {
+      this.className = this.className
+        .split(/\s+/)
+        .filter((c) => c && c !== cls)
+        .join(" ");
+    },
+  };
   parentElement: FakeElement | null = null;
   shadowRoot: FakeElement | null = null;
   scrollTop = 0;
+  scrollHeight = 520;
+  clientHeight = 320;
+  value = "";
   rawText = "";
   private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+
+  scrollTo(options?: { top?: number }): void {
+    if (options && typeof options.top === "number") {
+      this.scrollTop = options.top;
+    }
+  }
 
   constructor(tag: string) {
     this.tagName = tag.toUpperCase();
@@ -749,7 +800,7 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     settingsDef.resolve(DEFAULT_OVERLAY_SETTINGS);
     await flushMicrotasks();
 
-    // Now telemetry arrives: Settings must render open at top with featured "Updated" card.
+    // Now telemetry arrives: Settings renders open and scrolls to bottom Updates card with celebration.
     subscribeDef.resolve(makeTelemetrySnapshot("thread-1"));
     await flushMicrotasks();
 
@@ -758,10 +809,13 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     const shadow = host?.shadowRoot;
     const settingsPop = shadow?.querySelector('[data-settings-popover="true"]');
     expect(settingsPop).not.toBeNull();
+    expect(settingsPop?.querySelector(".pop-title")?.textContent).toBe("Settings");
 
-    const topSlot = settingsPop?.querySelector('[data-update-slot="top"]');
-    expect(topSlot?.childElementCount).toBeGreaterThan(0);
-    expect(topSlot?.textContent).toContain(`Updated to v${CONTEXTHUD_VERSION}`);
+    const bottomSlot = settingsPop?.querySelector('[data-update-slot="bottom"]');
+    expect(bottomSlot?.childElementCount).toBeGreaterThan(0);
+    expect(bottomSlot?.textContent).toContain(`Updated to v${CONTEXTHUD_VERSION}`);
+    const popBody = settingsPop?.querySelector(".pop-body");
+    expect(popBody?.scrollTop).toBe(200);
 
     // Celebration starts in "running" and transitions to "done" after 260ms.
     const mark = settingsPop?.querySelector(".status-mark");
@@ -772,13 +826,14 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     expect(onUpdateCb).not.toBeNull();
   });
 
-  it("scrolls Settings to top when Updates transitions into featured top slot and drives cursor glow on GitHub CTA", async () => {
+  it("keeps Updates fixed at bottom, offers top scroll pill, supports custom cap input, and renders specular GitHub CTA", async () => {
     const env = setupFakeBrowserEnv("#/env-local/thread-1");
     cleanups.push(env.cleanup);
 
     env.fakeWindow["__contexthudReloadState"] = { popoverMode: "settings", fromHotReload: false };
 
     let onUpdateCb: ((status: UpdateStatus) => void) | null = null;
+    const savedPatches: Array<Partial<OverlaySettings>> = [];
     const bridge: ContextHudBridge = {
       version: CONTEXTHUD_VERSION,
       getSnapshot: async () => null,
@@ -786,7 +841,10 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
       subscribe: async () => makeTelemetrySnapshot("thread-1"),
       unsubscribe: async () => {},
       getSettings: async () => DEFAULT_OVERLAY_SETTINGS,
-      setSettings: async (patch) => ({ ...DEFAULT_OVERLAY_SETTINGS, ...patch }),
+      setSettings: async (patch) => {
+        savedPatches.push(patch);
+        return { ...DEFAULT_OVERLAY_SETTINGS, ...patch };
+      },
       onSnapshotUpdate: () => () => {},
       getUpdateStatus: async () => ({
         phase: "idle",
@@ -801,8 +859,8 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
       checkForUpdates: async () => ({
         phase: "available",
         currentVersion: CONTEXTHUD_VERSION,
-        latestVersion: "0.1.3",
-        releaseUrl: "https://github.com/Fireyize/ContextHUD/releases/tag/v0.1.3",
+        latestVersion: "0.1.4",
+        releaseUrl: "https://github.com/Fireyize/ContextHUD/releases/tag/v0.1.4",
         notes: null,
         checkedAt: Date.now(),
         error: null,
@@ -823,44 +881,59 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     const popBody = shadow?.querySelector(".pop-body");
     expect(popBody).not.toBeNull();
 
-    // User scrolled down to the bottom of Settings to click Check.
+    // User scrolled down to the bottom of Settings to click Check: Updates stays in place (scrollTop preserved).
     popBody!.scrollTop = 180;
     onUpdateCb?.({
       phase: "available",
       currentVersion: CONTEXTHUD_VERSION,
-      latestVersion: "0.1.3",
-      releaseUrl: "https://github.com/Fireyize/ContextHUD/releases/tag/v0.1.3",
+      latestVersion: "0.1.4",
+      releaseUrl: "https://github.com/Fireyize/ContextHUD/releases/tag/v0.1.4",
       notes: null,
       checkedAt: Date.now(),
       error: null,
       minShimVersion: 1,
     });
 
-    const topSlot = shadow?.querySelector('[data-update-slot="top"]');
-    expect(topSlot?.childElementCount).toBeGreaterThan(0);
-    expect(topSlot?.textContent).toContain("Update to v0.1.3");
-    expect(popBody!.scrollTop).toBe(0);
+    const bottomSlot = shadow?.querySelector('[data-update-slot="bottom"]');
+    expect(bottomSlot?.childElementCount).toBeGreaterThan(0);
+    expect(bottomSlot?.textContent).toContain("Update to v0.1.4");
+    expect(popBody!.scrollTop).toBe(180);
 
-    // GitHub CTA has personal rainbow styling hooks and tracks cursor coordinates.
+    // Top scroll pill appears and smoothly scrolls to the bottom Updates card when clicked.
+    const jumpPill = shadow?.querySelector('[data-action="scroll-to-updates"]');
+    expect(jumpPill).not.toBeNull();
+    popBody!.scrollTop = 0;
+    root?.dispatchEvent("click", { target: jumpPill });
+    expect(popBody!.scrollTop).toBe(200);
+
+    // Custom cap input parses shorthand, validates invalid inputs, and persists settings.
+    const capInput = shadow?.querySelector("[data-custom-cap-input]");
+    const capApply = shadow?.querySelector('[data-action="apply-custom-cap"]');
+    const capError = shadow?.querySelector("[data-custom-cap-error]");
+    expect(capInput).not.toBeNull();
+    expect(capApply).not.toBeNull();
+
+    capInput!.value = "500";
+    root?.dispatchEvent("click", { target: capApply });
+    expect(capInput?.getAttribute("data-invalid")).toBe("true");
+    expect(capError?.hasAttribute("hidden")).toBe(false);
+    expect(savedPatches.length).toBe(0);
+
+    capInput!.value = "180k";
+    root?.dispatchEvent("click", { target: capApply });
+    expect(capInput?.getAttribute("data-invalid")).toBeNull();
+    expect(capInput?.getAttribute("data-active")).toBe("true");
+    expect(capError?.hasAttribute("hidden")).toBe(true);
+    expect(savedPatches).toEqual([{ customAutoCompactTokens: 180_000 }]);
+
+    // GitHub CTA has specular canvas, Lucide star icon, clean grounded copy, and zero em dashes.
     const githubCta = shadow?.querySelector('[data-github-cta="true"]');
     expect(githubCta).not.toBeNull();
-    expect(githubCta?.textContent).toContain("🌟");
+    expect(githubCta?.querySelector(".github-btn-canvas")).not.toBeNull();
+    expect(githubCta?.querySelector(".github-btn-star svg")).not.toBeNull();
     expect(githubCta?.textContent).toContain("Star ContextHUD on GitHub");
-
-    root?.dispatchEvent("pointermove", {
-      target: githubCta,
-      clientX: 164,
-      clientY: 642,
-    });
-    expect(githubCta?.getAttribute("data-hover")).toBe("true");
-    expect(githubCta?.style.getPropertyValue("--mx")).toBe("64.0px");
-    expect(githubCta?.style.getPropertyValue("--my")).toBe("22.0px");
-
-    root?.dispatchEvent("pointerout", {
-      target: githubCta,
-      relatedTarget: null,
-    });
-    expect(githubCta?.getAttribute("data-hover")).toBeNull();
+    expect(githubCta?.textContent).toContain("Free and open source, built solo 😊");
+    expect(githubCta?.textContent).not.toContain("—");
   });
 
   it("celebrates hot-reload even when subscribe() resolves before getUpdateStatus()", async () => {
@@ -900,7 +973,7 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     const shadow = host?.shadowRoot;
     const popBody = shadow?.querySelector(".pop-body");
     expect(popBody).not.toBeNull();
-    popBody!.scrollTop = 140;
+    popBody!.scrollTop = 0;
 
     // Now getUpdateStatus resolves with phase "updated" after Settings is already mounted.
     updateDef.resolve({
@@ -916,10 +989,10 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     });
     await flushMicrotasks();
 
-    const topSlot = shadow?.querySelector('[data-update-slot="top"]');
-    expect(topSlot?.childElementCount).toBeGreaterThan(0);
-    expect(topSlot?.textContent).toContain(`Updated to v${CONTEXTHUD_VERSION}`);
-    expect(popBody!.scrollTop).toBe(0);
+    const bottomSlot = shadow?.querySelector('[data-update-slot="bottom"]');
+    expect(bottomSlot?.childElementCount).toBeGreaterThan(0);
+    expect(bottomSlot?.textContent).toContain(`Updated to v${CONTEXTHUD_VERSION}`);
+    expect(popBody!.scrollTop).toBe(200);
 
     const mark = shadow?.querySelector(".status-mark");
     expect(mark?.getAttribute("data-status")).toBe("running");

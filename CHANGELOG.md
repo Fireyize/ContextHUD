@@ -2,6 +2,13 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.1.3] - 2026-12-03
+
+- Rename "Bar Settings" to "Settings" and add a custom token cap input (supporting shorthand like `180k` and `1.5M`) under Context Scale.
+- Keep the Updates card fixed at the bottom right above the GitHub star button so clicking Check updates in place, and show a compact top scroll pill whenever an update is ready.
+- Replace system emojis on update action buttons with crisp Lucide icons.
+- Rebuild the "Star ContextHUD on GitHub" button with a WebGL2 prismatic specular rim that tracks cursor proximity, a clean Lucide star icon, and grounded copy.
+
 ## [0.1.2] - 2026-12-03
 
 - Fix hot-reload boot race so an open Settings popover stays open across live updates and plays the StatusMark completion animation reliably.
