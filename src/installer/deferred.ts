@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -295,15 +295,95 @@ setTimeout(poll, 400);
 `;
 }
 
+function escapePowerShellSingleQuoted(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+function quoteWin32Arg(arg: string): string {
+  if (arg.length === 0) return '""';
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+  return `"${escaped}"`;
+}
+
+function resolvePowerShellExe(env: NodeJS.ProcessEnv): string {
+  const systemRoot = env["SystemRoot"] || env["WINDIR"];
+  if (systemRoot) {
+    const fullPath = path.join(
+      systemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    );
+    if (fs.existsSync(fullPath)) return fullPath;
+  }
+  return "powershell.exe";
+}
+
+export function buildWindowsDeferredCommandLine(
+  execPath: string,
+  helperPath: string,
+  jobPath: string,
+  isElectron: boolean,
+): string {
+  if (!isElectron) {
+    return `${quoteWin32Arg(execPath)} ${quoteWin32Arg(helperPath)} ${quoteWin32Arg(jobPath)}`;
+  }
+  const innerScript =
+    `$env:ELECTRON_RUN_AS_NODE='1'; & '${escapePowerShellSingleQuoted(execPath)}' ` +
+    `'${escapePowerShellSingleQuoted(helperPath)}' '${escapePowerShellSingleQuoted(jobPath)}'`;
+  const encoded = Buffer.from(innerScript, "utf16le").toString("base64");
+  return `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${encoded}`;
+}
+
+export function buildWindowsCimLaunchScript(commandLine: string, cwd: string): string {
+  const escapedCmd = escapePowerShellSingleQuoted(commandLine);
+  const escapedCwd = escapePowerShellSingleQuoted(cwd);
+  return (
+    `$sc = Get-CimClass -ClassName Win32_ProcessStartup; ` +
+    `$si = New-CimInstance -CimClass $sc -Property @{ ShowWindow = [uint16]0 } -ClientOnly; ` +
+    `$res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ ` +
+    `CommandLine = '${escapedCmd}'; ` +
+    `CurrentDirectory = '${escapedCwd}'; ` +
+    `ProcessStartupInformation = $si }; ` +
+    `Write-Output ("{0}:{1}" -f $res.ReturnValue, $res.ProcessId)`
+  );
+}
+
+export function parseWindowsCimCreateOutput(stdout: string): {
+  readonly ok: boolean;
+  readonly pid: number | null;
+} {
+  const match = /^0:([1-9]\d*)\s*$/m.exec(stdout);
+  if (!match) return { ok: false, pid: null };
+  const pid = Number.parseInt(match[1] ?? "", 10);
+  return Number.isSafeInteger(pid) && pid > 0 ? { ok: true, pid } : { ok: false, pid: null };
+}
+
+export interface ScheduleDeferredOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly spawnHelper?: boolean;
+  readonly platform?: NodeJS.Platform;
+  readonly isElectron?: boolean;
+  readonly execPath?: string;
+  readonly runCimSync?: (
+    file: string,
+    args: readonly string[],
+    cwd: string,
+  ) => { readonly status: number | null; readonly stdout: string };
+  readonly spawnFallback?: (
+    execPath: string,
+    args: readonly string[],
+    options: { readonly cwd: string; readonly env: NodeJS.ProcessEnv },
+  ) => void;
+}
+
 export function scheduleDeferredInstall(
   jobInput: Omit<
     DeferredInstallJob,
     "homeDir" | "receiptPath" | "disabledFlagPath" | "runtimeDir" | "cliPath" | "logPath"
   >,
-  options: {
-    readonly env?: NodeJS.ProcessEnv;
-    readonly spawnHelper?: boolean;
-  } = {},
+  options: ScheduleDeferredOptions = {},
 ): { readonly jobPath: string; readonly helperPath: string; readonly relaunchExe: string | null } {
   const env = options.env ?? process.env;
   const homeDir = resolveContextHudHome(env);
@@ -325,17 +405,59 @@ export function scheduleDeferredInstall(
   fs.writeFileSync(helperPath, generateDeferredHelperSource(), "utf8");
 
   if (options.spawnHelper !== false) {
-    const helperEnv = process.versions?.["electron"]
-      ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
-      : process.env;
-    const child = spawn(process.execPath, [helperPath, jobPath], {
-      cwd: os.tmpdir(),
-      env: helperEnv,
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    child.unref();
+    const platform = options.platform ?? process.platform;
+    const isElectron = options.isElectron ?? Boolean(process.versions?.["electron"]);
+    const execPath = options.execPath ?? process.execPath;
+    const cwd = os.tmpdir();
+    let launchedViaCim = false;
+
+    if (platform === "win32") {
+      // Launch via WMI/CIM so the waiter is parented by WmiPrvSE.exe outside the caller's Job Object.
+      const commandLine = buildWindowsDeferredCommandLine(execPath, helperPath, jobPath, isElectron);
+      const script = buildWindowsCimLaunchScript(commandLine, cwd);
+      const psExe = resolvePowerShellExe(env);
+      const psArgs = [
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        script,
+      ];
+      try {
+        const res = options.runCimSync
+          ? options.runCimSync(psExe, psArgs, cwd)
+          : spawnSync(psExe, psArgs, {
+              cwd,
+              encoding: "utf8",
+              windowsHide: true,
+              timeout: 15_000,
+            });
+        if (res.status === 0 && parseWindowsCimCreateOutput(res.stdout ?? "").ok) {
+          launchedViaCim = true;
+        }
+      } catch {
+        // Fall through to detached spawn fallback.
+      }
+    }
+
+    if (!launchedViaCim) {
+      const helperEnv = isElectron
+        ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
+        : process.env;
+      if (options.spawnFallback) {
+        options.spawnFallback(execPath, [helperPath, jobPath], { cwd, env: helperEnv });
+      } else {
+        const child = spawn(execPath, [helperPath, jobPath], {
+          cwd,
+          env: helperEnv,
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        child.unref();
+      }
+    }
   }
 
   return {

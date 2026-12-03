@@ -4,6 +4,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildWindowsCimLaunchScript,
+  buildWindowsDeferredCommandLine,
+  parseWindowsCimCreateOutput,
+} from "../src/installer/deferred.js";
+import {
   disableContextHud,
   enableContextHud,
   getInstallStatus,
@@ -295,5 +300,98 @@ describe("installer lifecycle", () => {
     expect(res.shimSwapped).toBe(true);
     expect(isContextHudShimAsar(appAsar)).toBe(true);
     expect(readAsarPackageJson(backupAsar)?.["main"]).toBe("apps/desktop/dist-electron/boot.cjs");
+  });
+
+  it("launches Windows deferred waiter via hidden CIM Win32_Process.Create and falls back only on failure", () => {
+    const nodeCmd = buildWindowsDeferredCommandLine(
+      "C:\\Program Files\\nodejs\\node.exe",
+      "C:\\Users\\O'Brien\\.t3\\contexthud\\pending-install.cjs",
+      "C:\\Users\\O'Brien\\.t3\\contexthud\\pending-install.json",
+      false,
+    );
+    expect(nodeCmd).toBe(
+      `"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\O'Brien\\.t3\\contexthud\\pending-install.cjs" "C:\\Users\\O'Brien\\.t3\\contexthud\\pending-install.json"`,
+    );
+
+    const electronCmd = buildWindowsDeferredCommandLine(
+      "C:\\Users\\O'Brien\\AppData\\Local\\Programs\\t3code\\T3 Code (Beta).exe",
+      "C:\\Users\\O'Brien\\.t3\\contexthud\\pending-install.cjs",
+      "C:\\Users\\O'Brien\\.t3\\contexthud\\pending-install.json",
+      true,
+    );
+    expect(electronCmd).toMatch(
+      /^powershell\.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand [A-Za-z0-9+/=]+$/,
+    );
+    const encoded = electronCmd.split("-EncodedCommand ")[1]!;
+    const decoded = Buffer.from(encoded, "base64").toString("utf16le");
+    expect(decoded).toContain("$env:ELECTRON_RUN_AS_NODE='1'");
+    expect(decoded).toContain("O''Brien");
+    expect(decoded).toContain("T3 Code (Beta).exe");
+
+    const cimScript = buildWindowsCimLaunchScript(nodeCmd, "C:\\Users\\O'Brien\\Temp");
+    expect(cimScript).toContain("Win32_ProcessStartup");
+    expect(cimScript).toContain("ShowWindow = [uint16]0");
+    expect(cimScript).toContain("Invoke-CimMethod -ClassName Win32_Process -MethodName Create");
+    expect(cimScript).toContain("O''Brien");
+
+    expect(parseWindowsCimCreateOutput("0:4321\r\n")).toEqual({ ok: true, pid: 4321 });
+    expect(parseWindowsCimCreateOutput("2:0\n")).toEqual({ ok: false, pid: null });
+    expect(parseWindowsCimCreateOutput("0:0\n")).toEqual({ ok: false, pid: null });
+    expect(parseWindowsCimCreateOutput("")).toEqual({ ok: false, pid: null });
+
+    const root = makeTempDir();
+    const fake = createFakeT3Install(root, "0.1.13");
+    const jobBase = {
+      mode: "refresh" as const,
+      resourcesDir: fake.resourcesDir,
+      appAsarPath: path.join(fake.resourcesDir, "app.asar"),
+      originalAsarPath: path.join(fake.resourcesDir, "_app.asar"),
+      tempAsarPath: path.join(fake.resourcesDir, "app.asar.contexthud-new"),
+      unpackedDir: path.join(fake.resourcesDir, "app.asar.unpacked"),
+      originalUnpackedDir: path.join(fake.resourcesDir, "_app.asar.unpacked"),
+      preserveDisabled: false,
+      version: "0.1.5",
+      t3Version: "0.1.13",
+      t3CommitHash: null,
+      createdUnpackedLink: false,
+      relaunchExe: null,
+    };
+
+    // CIM succeeds -> fallback spawn must NOT be invoked.
+    let cimCalls = 0;
+    let fallbackCalls = 0;
+    scheduleDeferredInstall(jobBase, {
+      env: fake.env,
+      platform: "win32",
+      isElectron: false,
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      runCimSync: (_file, args) => {
+        cimCalls += 1;
+        expect(args).toContain("-WindowStyle");
+        expect(args).toContain("Hidden");
+        return { status: 0, stdout: "0:9876\r\n" };
+      },
+      spawnFallback: () => {
+        fallbackCalls += 1;
+      },
+    });
+    expect(cimCalls).toBe(1);
+    expect(fallbackCalls).toBe(0);
+
+    // CIM returns non-zero -> falls back to detached spawn with ELECTRON_RUN_AS_NODE=1 when in Electron.
+    let fallbackEnv: NodeJS.ProcessEnv | null = null;
+    scheduleDeferredInstall(jobBase, {
+      env: fake.env,
+      platform: "win32",
+      isElectron: true,
+      execPath: "C:\\Apps\\T3 Code.exe",
+      runCimSync: () => ({ status: 0, stdout: "2:\r\n" }),
+      spawnFallback: (_exe, _args, opts) => {
+        fallbackCalls += 1;
+        fallbackEnv = opts.env;
+      },
+    });
+    expect(fallbackCalls).toBe(1);
+    expect(fallbackEnv?.["ELECTRON_RUN_AS_NODE"]).toBe("1");
   });
 });

@@ -49,6 +49,15 @@ declare global {
 const GITHUB_URL = "https://github.com/Fireyize/ContextHUD";
 const COMPOSER_SELECTOR =
   '[data-chat-composer-main-surface="true"], [data-slot="composer-host"], [data-chat-composer-form]';
+const COMPOSER_STACK_SELECTOR = '[data-chat-composer-stack="true"]';
+const COMPOSER_OVERLAY_SELECTOR = '[data-chat-composer-overlay="true"]';
+const ATTACHED_BANNER_SELECTOR = '[data-composer-banner-surface="attached"]';
+const MAX_STACK_BANNER_RISE_PX = 360;
+const CLEARANCE_STYLE_ATTR = "data-contexthud-clearance-style";
+const CLEARANCE_TARGET_ATTR = "data-contexthud-clearance";
+const CLEARANCE_CSS_VAR = "--contexthud-composer-clearance";
+const CLEARANCE_EXTRA_PX = 16;
+const CLEARANCE_STYLE_TEXT = `[data-chat-composer-overlay="true"][data-contexthud-clearance="true"] { padding-top: var(--contexthud-composer-clearance, 0px) !important; }`;
 const COMPOSER_EDITOR_SELECTOR =
   '.composer-tiptap [contenteditable="true"], [data-chat-composer-form] [contenteditable="true"], .composer-tiptap';
 
@@ -1101,6 +1110,59 @@ function isComposerActuallyVisible(composer: HTMLElement, host: HTMLElement): DO
   return rect;
 }
 
+function isElementVisibleRect(el: HTMLElement): DOMRect | null {
+  if (!el.isConnected) return null;
+  const style = window.getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden") return null;
+  const opacity = Number.parseFloat(style.opacity || "1");
+  if (Number.isFinite(opacity) && opacity <= 0.05) return null;
+
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.top >= window.innerHeight) {
+    return null;
+  }
+  return rect;
+}
+
+export function isBottomDockedComposerOverlay(overlay: HTMLElement): boolean {
+  const classes = typeof overlay.className === "string" ? overlay.className.split(/\s+/) : [];
+  if (classes.includes("inset-0")) return false;
+  const rect = overlay.getBoundingClientRect();
+  if (rect.top <= 40 && rect.height > window.innerHeight * 0.7) {
+    return false;
+  }
+  return true;
+}
+
+export function computeComposerAnchorTop(composer: HTMLElement, rect: DOMRect): number {
+  let anchorTop = rect.top;
+  const stack = composer.closest<HTMLElement>(COMPOSER_STACK_SELECTOR);
+  const overlay = composer.closest<HTMLElement>(COMPOSER_OVERLAY_SELECTOR);
+
+  if (stack && stack !== composer) {
+    const stackRect = isElementVisibleRect(stack);
+    if (stackRect && stackRect.top < anchorTop && rect.top - stackRect.top <= MAX_STACK_BANNER_RISE_PX) {
+      anchorTop = stackRect.top;
+    }
+  }
+
+  const bannerScopes: HTMLElement[] = [];
+  if (overlay) bannerScopes.push(overlay);
+  if (stack && (!overlay || !overlay.contains(stack))) bannerScopes.push(stack);
+
+  const maxBannerRise = Math.max(MAX_STACK_BANNER_RISE_PX, window.innerHeight * 0.5);
+  for (const scope of bannerScopes) {
+    scope.querySelectorAll<HTMLElement>(ATTACHED_BANNER_SELECTOR).forEach((banner) => {
+      const bannerRect = isElementVisibleRect(banner);
+      if (bannerRect && bannerRect.top < anchorTop && rect.top - bannerRect.top <= maxBannerRise) {
+        anchorTop = bannerRect.top;
+      }
+    });
+  }
+
+  return anchorTop;
+}
+
 function getChatPaneRight(composer: HTMLElement, composerRect: DOMRect): number {
   let paneRight = window.innerWidth;
   let foundContainer = false;
@@ -1239,7 +1301,10 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   let composerVisibleInCorner = false;
   let sideDockRoom = false;
   let observedComposer: HTMLElement | null = null;
-  let observedAncestors: HTMLElement[] = [];
+  const observedAnchorEls = new Set<HTMLElement>();
+  let clearanceStyleEl: HTMLStyleElement | null = null;
+  let clearanceOverlayEl: HTMLElement | null = null;
+  let lastClearancePx = 0;
 
   const ROUTE_SETTLE_MAX_WAIT_MS = 450;
   const ROUTE_SETTLE_REQUIRED_FRAMES = 2;
@@ -1378,7 +1443,95 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     });
   };
 
+  const ensureClearanceStyle = (): void => {
+    const parent = document.head ?? document.documentElement;
+    if (!parent) return;
+    if (clearanceStyleEl && (clearanceStyleEl.isConnected || clearanceStyleEl.parentElement === parent)) {
+      return;
+    }
+    const existing = parent.querySelector<HTMLStyleElement>(`style[${CLEARANCE_STYLE_ATTR}="true"]`);
+    if (existing) {
+      clearanceStyleEl = existing;
+      if (existing.textContent !== CLEARANCE_STYLE_TEXT) {
+        existing.textContent = CLEARANCE_STYLE_TEXT;
+      }
+      return;
+    }
+    const el = document.createElement("style");
+    el.setAttribute(CLEARANCE_STYLE_ATTR, "true");
+    el.textContent = CLEARANCE_STYLE_TEXT;
+    parent.appendChild(el);
+    clearanceStyleEl = el;
+  };
+
+  const clearComposerClearance = (removeStyle = false): void => {
+    if (clearanceOverlayEl) {
+      clearanceOverlayEl.removeAttribute(CLEARANCE_TARGET_ATTR);
+      clearanceOverlayEl = null;
+    }
+    lastClearancePx = 0;
+    document.documentElement?.style.setProperty(CLEARANCE_CSS_VAR, "0px");
+    if (removeStyle && clearanceStyleEl) {
+      clearanceStyleEl.remove();
+      clearanceStyleEl = null;
+    }
+  };
+
+  const syncComposerClearance = (): void => {
+    const barDock = barSlot.querySelector<HTMLElement>(".bar-dock");
+    const shouldApply =
+      !tornDown &&
+      settings.enabled &&
+      !settings.hidden &&
+      isComposerCorner(settings.corner) &&
+      composerAnchored &&
+      activeThreadId !== null &&
+      host.style.display !== "none" &&
+      barSlot.childElementCount > 0 &&
+      barDock !== null;
+
+    if (!shouldApply) {
+      clearComposerClearance(false);
+      return;
+    }
+
+    const composer =
+      observedComposer && observedComposer.isConnected
+        ? observedComposer
+        : document.querySelector<HTMLElement>(COMPOSER_SELECTOR);
+    const overlay = composer?.closest<HTMLElement>(COMPOSER_OVERLAY_SELECTOR) ?? null;
+    if (!overlay || !isBottomDockedComposerOverlay(overlay)) {
+      clearComposerClearance(false);
+      return;
+    }
+
+    const slotHeight = barSlot.getBoundingClientRect().height;
+    const dockHeight = barDock.getBoundingClientRect().height;
+    const measured = slotHeight > 0 ? slotHeight : dockHeight;
+    const fallback = settings.showSmartCache && settings.smartCacheStyle === "bar" ? 64 : 40;
+    const barHeight = measured > 0 ? Math.min(240, measured) : fallback;
+    const clearancePx = Math.ceil(barHeight + CLEARANCE_EXTRA_PX);
+
+    ensureClearanceStyle();
+    if (clearanceOverlayEl && clearanceOverlayEl !== overlay) {
+      clearanceOverlayEl.removeAttribute(CLEARANCE_TARGET_ATTR);
+    }
+    clearanceOverlayEl = overlay;
+    if (overlay.getAttribute(CLEARANCE_TARGET_ATTR) !== "true") {
+      overlay.setAttribute(CLEARANCE_TARGET_ATTR, "true");
+    }
+    const cssVal = `${clearancePx}px`;
+    if (
+      lastClearancePx !== clearancePx ||
+      document.documentElement?.style.getPropertyValue(CLEARANCE_CSS_VAR) !== cssVal
+    ) {
+      lastClearancePx = clearancePx;
+      document.documentElement?.style.setProperty(CLEARANCE_CSS_VAR, cssVal);
+    }
+  };
+
   const clearInlineCoords = (): void => {
+    clearComposerClearance(false);
     host.style.top = "";
     host.style.right = "";
     host.style.bottom = "";
@@ -1548,6 +1701,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     popoverMode === "settings" && popoverSlot.childElementCount > 0;
 
   const hideAll = (clearPopover = true): void => {
+    clearComposerClearance(false);
     cancelBarAnim();
     destroyUpdateMark();
     destroyGithubSpecular();
@@ -1565,21 +1719,49 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   };
 
   const syncObservedElements = (composer: HTMLElement): void => {
-    if (!resizeObserver || observedComposer === composer) return;
-    for (const el of observedAncestors) {
-      resizeObserver.unobserve(el);
-    }
-    observedAncestors = [];
     observedComposer = composer;
+    if (!resizeObserver) return;
 
+    const nextObserved = new Set<HTMLElement>();
     let cur: HTMLElement | null = composer;
     let depth = 0;
     while (cur && depth < 10) {
-      resizeObserver.observe(cur);
-      observedAncestors.push(cur);
+      // Skip [data-chat-composer-overlay] so our clearance padding-top never retriggers anchor glides.
+      if (cur.getAttribute("data-chat-composer-overlay") !== "true") {
+        nextObserved.add(cur);
+      }
       if (cur === document.body) break;
       cur = cur.parentElement;
       depth += 1;
+    }
+
+    const stack = composer.closest<HTMLElement>(COMPOSER_STACK_SELECTOR);
+    if (stack) {
+      nextObserved.add(stack);
+      for (const child of Array.from(stack.children)) {
+        nextObserved.add(child as HTMLElement);
+      }
+    }
+
+    const overlay = composer.closest<HTMLElement>(COMPOSER_OVERLAY_SELECTOR);
+    const bannerScope = overlay ?? stack;
+    if (bannerScope) {
+      bannerScope.querySelectorAll<HTMLElement>(ATTACHED_BANNER_SELECTOR).forEach((banner) => {
+        nextObserved.add(banner);
+      });
+    }
+
+    for (const prev of observedAnchorEls) {
+      if (!nextObserved.has(prev)) {
+        resizeObserver.unobserve(prev);
+        observedAnchorEls.delete(prev);
+      }
+    }
+    for (const next of nextObserved) {
+      if (!observedAnchorEls.has(next)) {
+        resizeObserver.observe(next);
+        observedAnchorEls.add(next);
+      }
     }
   };
 
@@ -1662,7 +1844,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     scheduleRouteSettle();
   };
 
-  const applyAnchorPosition = (): boolean => {
+  const applyAnchorPosition = (syncClearance = true): boolean => {
     host.setAttribute("data-corner", settings.corner);
     if (!isComposerCorner(settings.corner)) {
       clearInlineCoords();
@@ -1686,10 +1868,11 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       return false;
     }
 
+    const anchorTop = computeComposerAnchorTop(composer, rect);
     const left = Math.max(8, Math.round(rect.left));
     const width = Math.min(Math.round(rect.width), Math.max(180, window.innerWidth - left - 8));
-    const bottom = Math.max(12, Math.round(window.innerHeight - rect.top + 8));
-    const maxPopHeight = Math.max(200, Math.min(480, Math.round(rect.top - 56)));
+    const bottom = Math.max(12, Math.round(window.innerHeight - anchorTop + 8));
+    const maxPopHeight = Math.max(200, Math.min(480, Math.round(anchorTop - 56)));
     const chatRight = Math.round(getChatPaneRight(composer, rect));
     const rightGutter = Math.max(0, chatRight - Math.round(rect.right));
     const canShowDock = settings.showSubagentSideDock && rightGutter >= 224;
@@ -1720,6 +1903,9 @@ export function mountOverlay(bridge: ContextHudBridge): void {
 
     composerAnchored = true;
     sideDockRoom = canShowDock;
+    if (syncClearance) {
+      syncComposerClearance();
+    }
     return true;
   };
 
@@ -1851,7 +2037,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       return;
     }
 
-    const anchored = applyAnchorPosition();
+    const anchored = applyAnchorPosition(false);
     if (wantsComposer && !anchored) {
       hideAll(!preserveRestoredPopover);
       return;
@@ -1986,6 +2172,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
 
     lastAnimatedThreadId = activeThreadId;
     renderSideDockOnly(vm);
+    syncComposerClearance();
   };
 
   const renderPopoverOnly = (): void => {
@@ -2121,6 +2308,14 @@ export function mountOverlay(bridge: ContextHudBridge): void {
         })
       : null;
 
+  const barResizeObserver =
+    typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => {
+          syncComposerClearance();
+        })
+      : null;
+  barResizeObserver?.observe(barSlot);
+
   const anchorInterval = window.setInterval(() => {
     if (activeThreadId && snapshot && settings.enabled) {
       runAnchorCheck();
@@ -2171,6 +2366,9 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     window.clearInterval(anchorInterval);
     window.clearInterval(cacheInterval);
     resizeObserver?.disconnect();
+    observedAnchorEls.clear();
+    barResizeObserver?.disconnect();
+    clearComposerClearance(true);
     mutationObserver?.disconnect();
     mutationObserver = null;
     listenerAbort.abort();
@@ -2395,10 +2593,12 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       group?.querySelectorAll(".seg-btn").forEach((b) => b.setAttribute("aria-pressed", String(b === target)));
       settings = { ...settings, barSize: value };
       root.setAttribute("data-bar-size", value);
+      syncComposerClearance();
       void bridge.setSettings({ barSize: value }).then((saved) => {
         if (tornDown) return;
         settings = saved;
         root.setAttribute("data-bar-size", saved.barSize);
+        syncComposerClearance();
       });
     } else if (action === "set-cache-style") {
       const value = target.dataset["value"] as SmartCacheStyle | undefined;

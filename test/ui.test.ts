@@ -11,7 +11,9 @@ import {
 import type { ThreadSnapshot } from "../src/telemetry/types.js";
 import { buildOverlayViewModel, buildSmartCacheViewModel, getContextSeverity } from "../src/ui/model.js";
 import {
+  computeComposerAnchorTop,
   formatCapInput,
+  isBottomDockedComposerOverlay,
   isLikelyTransientTopComposerRect,
   isUpdateFeatured,
   mountOverlay,
@@ -756,6 +758,8 @@ function setupFakeBrowserEnv(hash = "#/env-local/thread-1") {
 
   return {
     body,
+    head,
+    documentElement,
     fakeWindow,
     cleanup: () => {
       const teardown = fakeWindow["__contexthudTeardown"] as (() => void) | undefined;
@@ -763,6 +767,8 @@ function setupFakeBrowserEnv(hash = "#/env-local/thread-1") {
       delete g["window"];
       delete g["document"];
       delete g["history"];
+      delete g["ResizeObserver"];
+      delete g["MutationObserver"];
     },
   };
 }
@@ -1379,5 +1385,262 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     expect((host.shadowRoot?.querySelector(".ctx-hit-area") as unknown as { title?: string })?.title).toContain(
       "100k / 200k",
     );
+  });
+
+  it("sets dynamic composer clearance from live bar height, clears on hide/corner/teardown, skips draft overlays, and causes no feedback loop", async () => {
+    const env = setupFakeBrowserEnv("#/env-local/thread-1");
+    cleanups.push(env.cleanup);
+
+    const g = globalThis as Record<string, unknown>;
+    const roInstances: Array<{
+      cb: () => void;
+      observed: Set<FakeElement>;
+    }> = [];
+    class FakeResizeObserver {
+      readonly observed = new Set<FakeElement>();
+      constructor(private readonly cb: () => void) {
+        roInstances.push({ cb, observed: this.observed });
+      }
+      observe(el: FakeElement): void {
+        this.observed.add(el);
+      }
+      unobserve(el: FakeElement): void {
+        this.observed.delete(el);
+      }
+      disconnect(): void {
+        this.observed.clear();
+      }
+    }
+    g["ResizeObserver"] = FakeResizeObserver;
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    env.fakeWindow["requestAnimationFrame"] = (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    };
+    const flushRaf = (): void => {
+      const pending = rafCallbacks.splice(0);
+      for (const cb of pending) cb(performance.now());
+    };
+    const windowListeners = new Map<string, Array<() => void>>();
+    env.fakeWindow["addEventListener"] = (type: string, cb: () => void) => {
+      const list = windowListeners.get(type) ?? [];
+      list.push(cb);
+      windowListeners.set(type, list);
+    };
+
+    // Build realistic T3 composer overlay -> stack -> main surface DOM hierarchy.
+    const composer = env.body.querySelector('[data-chat-composer-main-surface="true"]')!;
+    composer.remove();
+    const overlay = new FakeElement("div");
+    overlay.setAttribute("data-chat-composer-overlay", "true");
+    overlay.className = "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2";
+    const stack = new FakeElement("div");
+    stack.setAttribute("data-chat-composer-stack", "true");
+    stack.appendChild(composer);
+    overlay.appendChild(stack);
+    env.body.appendChild(overlay);
+
+    const makeRect = (top: number, bottom: number, left = 100, right = 780): DOMRect =>
+      ({
+        left,
+        top,
+        right,
+        bottom,
+        width: right - left,
+        height: bottom - top,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    // Main composer and stack sit fixed at the bottom (660..780); overlay's outer top rises with padding-top.
+    composer.getBoundingClientRect = () => makeRect(660, 780);
+    stack.getBoundingClientRect = () => makeRect(660, 780);
+    overlay.getBoundingClientRect = () => {
+      const clearanceStr = env.documentElement.style.getPropertyValue("--contexthud-composer-clearance");
+      const clearancePx = Number.parseFloat(clearanceStr) || 8;
+      const top = overlay.getAttribute("data-contexthud-clearance") === "true" ? 660 - clearancePx : 652;
+      return makeRect(top, 800, 0, 1280);
+    };
+
+    let currentSettings: OverlaySettings = { ...DEFAULT_OVERLAY_SETTINGS, corner: "composer-top" };
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: async () => makeTelemetrySnapshot("thread-1"),
+      unsubscribe: async () => {},
+      getSettings: async () => currentSettings,
+      setSettings: async (patch) => {
+        currentSettings = { ...currentSettings, ...patch };
+        return currentSettings;
+      },
+      onSnapshotUpdate: () => () => {},
+    };
+
+    mountOverlay(bridge);
+    await flushMicrotasks();
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host")!;
+    const shadow = host.shadowRoot!;
+    const root = shadow.querySelector(".root")!;
+    const barSlot = root.children[1]!;
+
+    // Simulate single-row bar height = 38px -> clearance = 38 + 16 = 54px.
+    let measuredBarHeight = 38;
+    barSlot.getBoundingClientRect = () => makeRect(600, 600 + measuredBarHeight);
+    const barRo = roInstances.find((ro) => ro.observed.has(barSlot));
+    expect(barRo).toBeDefined();
+    barRo!.cb();
+
+    const styleTag = env.head.querySelector('style[data-contexthud-clearance-style="true"]');
+    expect(styleTag).not.toBeNull();
+    expect(styleTag?.textContent).toContain("--contexthud-composer-clearance");
+    expect(overlay.getAttribute("data-contexthud-clearance")).toBe("true");
+    expect(env.documentElement.style.getPropertyValue("--contexthud-composer-clearance")).toBe("54px");
+    expect(host.style.bottom).toBe("148px");
+
+    // Feedback-loop check: overlay top expanded upward by 54px (606px), yet re-running anchor checks
+    // keeps host.style.bottom anchored to inner composer/stack (148px) and clearance stable at 54px.
+    expect(overlay.getBoundingClientRect().top).toBe(606);
+    for (const fn of windowListeners.get("resize") ?? []) fn();
+    flushRaf();
+    expect(host.style.bottom).toBe("148px");
+    expect(env.documentElement.style.getPropertyValue("--contexthud-composer-clearance")).toBe("54px");
+
+    // Switching to 2-row cache bar (64px) updates clearance dynamically to 80px.
+    measuredBarHeight = 64;
+    barRo!.cb();
+    expect(env.documentElement.style.getPropertyValue("--contexthud-composer-clearance")).toBe("80px");
+    expect(host.style.bottom).toBe("148px");
+
+    // Full-screen centered draft overlay (inset-0) must NOT get clearance.
+    const draftOverlay = new FakeElement("div");
+    draftOverlay.className = "pointer-events-none absolute inset-0 flex items-center";
+    draftOverlay.getBoundingClientRect = () => makeRect(0, 800, 0, 1280);
+    expect(isBottomDockedComposerOverlay(draftOverlay as unknown as HTMLElement)).toBe(false);
+    expect(isBottomDockedComposerOverlay(overlay as unknown as HTMLElement)).toBe(true);
+
+    // Hiding the HUD clears the attribute and resets clearance to 0px.
+    root.dispatchEvent("click", { target: shadow.querySelector('[data-action="toggle-settings"]') });
+    root.dispatchEvent("click", { target: shadow.querySelector('[data-action="hide-hud"]') });
+    await flushMicrotasks();
+    expect(overlay.getAttribute("data-contexthud-clearance")).toBeNull();
+    expect(env.documentElement.style.getPropertyValue("--contexthud-composer-clearance")).toBe("0px");
+
+    // Restoring HUD re-applies clearance.
+    root.dispatchEvent("click", { target: shadow.querySelector('[data-action="show-hud"]') });
+    await flushMicrotasks();
+    expect(overlay.getAttribute("data-contexthud-clearance")).toBe("true");
+    expect(env.documentElement.style.getPropertyValue("--contexthud-composer-clearance")).toBe("80px");
+
+    // Switching to corner-pill mode clears the attribute and resets clearance to 0px.
+    root.dispatchEvent("click", { target: shadow.querySelector('[data-action="toggle-settings"]') });
+    root.dispatchEvent("click", { target: shadow.querySelector('[data-action="set-corner"][data-value="bottom-right"]') });
+    await flushMicrotasks();
+    expect(overlay.getAttribute("data-contexthud-clearance")).toBeNull();
+    expect(env.documentElement.style.getPropertyValue("--contexthud-composer-clearance")).toBe("0px");
+
+    // Teardown removes the injected <style> element cleanly.
+    const teardown = env.fakeWindow["__contexthudTeardown"] as () => void;
+    teardown();
+    expect(env.head.querySelector('style[data-contexthud-clearance-style="true"]')).toBeNull();
+  });
+
+  it("anchors HUD bar above attached composer banners and shifts back down when banners disappear", async () => {
+    const env = setupFakeBrowserEnv("#/env-local/thread-1");
+    cleanups.push(env.cleanup);
+
+    const g = globalThis as Record<string, unknown>;
+    let mutationCb: (() => void) | null = null;
+    class FakeMutationObserver {
+      constructor(cb: () => void) {
+        mutationCb = cb;
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    g["MutationObserver"] = FakeMutationObserver;
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    env.fakeWindow["requestAnimationFrame"] = (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    };
+    const flushRaf = (): void => {
+      const pending = rafCallbacks.splice(0);
+      for (const cb of pending) cb(performance.now());
+    };
+
+    const composer = env.body.querySelector('[data-chat-composer-main-surface="true"]')!;
+    composer.remove();
+    const overlay = new FakeElement("div");
+    overlay.setAttribute("data-chat-composer-overlay", "true");
+    const stack = new FakeElement("div");
+    stack.setAttribute("data-chat-composer-stack", "true");
+    const banner = new FakeElement("div");
+    banner.setAttribute("data-composer-banner-surface", "attached");
+    stack.append(banner, composer);
+    overlay.appendChild(stack);
+    env.body.appendChild(overlay);
+
+    const makeRect = (top: number, bottom: number, left = 120, right = 800): DOMRect =>
+      ({
+        left,
+        top,
+        right,
+        bottom,
+        width: right - left,
+        height: bottom - top,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const composerRect = makeRect(660, 770, 120, 800);
+    composer.getBoundingClientRect = () => composerRect;
+    banner.getBoundingClientRect = () => makeRect(606, 654, 120, 800);
+    stack.getBoundingClientRect = () => makeRect(606, 770, 120, 800);
+    overlay.getBoundingClientRect = () => makeRect(540, 800, 0, 1280);
+
+    // Pure helper check: picks topmost edge of attached banner (606), not composer (660) or overlay (540).
+    expect(computeComposerAnchorTop(composer as unknown as HTMLElement, composerRect)).toBe(606);
+
+    // Pure helper guard: ignores giant full-pane stack (>360px above composer) when no attached banner exists.
+    banner.remove();
+    stack.getBoundingClientRect = () => makeRect(100, 770, 120, 800);
+    expect(computeComposerAnchorTop(composer as unknown as HTMLElement, composerRect)).toBe(660);
+
+    // Restore banner and mount full overlay.
+    stack.replaceChildren(banner, composer);
+    stack.getBoundingClientRect = () => makeRect(606, 770, 120, 800);
+
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: async () => makeTelemetrySnapshot("thread-1"),
+      unsubscribe: async () => {},
+      getSettings: async () => ({ ...DEFAULT_OVERLAY_SETTINGS, corner: "composer-top" }),
+      setSettings: async (patch) => ({ ...DEFAULT_OVERLAY_SETTINGS, ...patch }),
+      onSnapshotUpdate: () => () => {},
+    };
+
+    mountOverlay(bridge);
+    await flushMicrotasks();
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host")!;
+    // bottom = innerHeight(800) - bannerTop(606) + 8 = 202px; left/width aligned to composer surface.
+    expect(host.style.left).toBe("120px");
+    expect(host.style.width).toBe("680px");
+    expect(host.style.bottom).toBe("202px");
+
+    // When the reconnecting banner disappears, mutation observer shifts the bar back down to 800 - 660 + 8 = 148px.
+    banner.remove();
+    stack.getBoundingClientRect = () => makeRect(660, 770, 120, 800);
+    mutationCb?.();
+    flushRaf();
+    expect(host.style.bottom).toBe("148px");
   });
 });
