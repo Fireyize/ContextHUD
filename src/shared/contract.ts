@@ -27,7 +27,13 @@ export const ALLOWED_INVOKE_CHANNELS = new Set<string>([
 
 export const ALLOWED_EVENT_CHANNELS = new Set<string>([IPC_CHANNELS.snapshotUpdate]);
 
-export type OverlayCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
+export type OverlayCorner =
+  | "composer-top"
+  | "composer-bar"
+  | "bottom-right"
+  | "bottom-left"
+  | "top-right"
+  | "top-left";
 
 export interface OverlaySettings {
   readonly enabled: boolean;
@@ -36,15 +42,19 @@ export interface OverlaySettings {
   readonly warnThreshold: number;
   readonly criticalThreshold: number;
   readonly showCacheBreakdown: boolean;
+  readonly useAutoCompactWindow: boolean;
+  readonly customAutoCompactTokens: number | null;
 }
 
 export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
   enabled: true,
   expanded: false,
-  corner: "bottom-right",
+  corner: "composer-top",
   warnThreshold: 0.7,
   criticalThreshold: 0.85,
   showCacheBreakdown: true,
+  useAutoCompactWindow: true,
+  customAutoCompactTokens: null,
 };
 
 export interface SnapshotUpdateEvent {

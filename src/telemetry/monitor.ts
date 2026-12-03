@@ -1,11 +1,35 @@
-import { ClaudeTranscriptIndex, readClaudeTranscriptFile } from "./claudeTranscript.js";
+import {
+  AntigravityTranscriptIndex,
+  readAntigravityTranscriptFile,
+} from "./antigravityTranscript.js";
+import {
+  applyAutoCompactToContext,
+  detectAutoCompactLimit,
+  type AutoCompactLookupOptions,
+} from "./autoCompact.js";
+import {
+  ClaudeTranscriptIndex,
+  readClaudeSessionCacheTtl,
+  readClaudeTranscriptFile,
+} from "./claudeTranscript.js";
 import {
   buildContextOccupancy,
   fromT3TokenUsageFallback,
   fromT3TurnTokenUsage,
   sumCumulative,
 } from "./math.js";
-import { resolveClaudeProjectsDir, resolveT3SqlitePath } from "./paths.js";
+import {
+  resolveAntigravityBrainDirs,
+  resolveClaudeProjectsDir,
+  resolveClaudeSettingsPath,
+  resolveCodexConfigPath,
+  resolveT3SqlitePath,
+} from "./paths.js";
+import {
+  buildSmartCacheInfo,
+  learnObservedCacheTtl,
+  type ObservedCacheEstimate,
+} from "./smartCache.js";
 import {
   type ProviderThreadRow,
   type ProviderTurnRow,
@@ -22,35 +46,81 @@ import type {
 } from "./types.js";
 
 const ACTIVE_STATUSES = new Set(["running", "starting", "queued", "preparing", "waiting"]);
+const OBSERVED_CACHE_TTL_MS = 60_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function extractNativeThreadId(pt: ProviderThreadRow | undefined): string | null {
+  if (!pt) return null;
+  const ref = pt.payload["nativeThreadRef"];
+  if (isRecord(ref) && typeof ref["nativeId"] === "string" && ref["nativeId"].length > 0) {
+    return ref["nativeId"];
+  }
+  return null;
+}
+
+function extractContextFromProviderThread(pt: ProviderThreadRow): ContextOccupancy | null {
+  const cu = pt.payload["contextUsage"];
+  if (!isRecord(cu)) return null;
+  return buildContextOccupancy(
+    cu["usedTokens"] as number | undefined,
+    cu["maxTokens"] as number | undefined,
+  );
 }
 
 function extractContextFromProviderThreads(
   providerThreads: readonly ProviderThreadRow[],
 ): ContextOccupancy | null {
   for (const pt of providerThreads) {
-    const cu = pt.payload["contextUsage"];
-    if (!isRecord(cu)) continue;
-    const occ = buildContextOccupancy(
-      cu["usedTokens"] as number | undefined,
-      cu["maxTokens"] as number | undefined,
-    );
+    const occ = extractContextFromProviderThread(pt);
     if (occ) return occ;
   }
   return null;
 }
 
+/**
+ * Extracts context occupancy from the latest token-bearing turn.
+ * Handles OpenCode subagent turns where `contextUsage` on `provider_threads` is null
+ * and `tokenUsage` may populate `usedTokens` or `inputTokens`.
+ */
 function extractContextFromTurns(turns: readonly ProviderTurnRow[]): ContextOccupancy | null {
   for (let i = turns.length - 1; i >= 0; i--) {
     const tu = turns[i]!.payload["tokenUsage"];
     if (!isRecord(tu)) continue;
-    const occ = buildContextOccupancy(
-      tu["usedTokens"] as number | undefined,
-      tu["maxTokens"] as number | undefined,
-    );
+    const used =
+      typeof tu["usedTokens"] === "number"
+        ? tu["usedTokens"]
+        : typeof tu["inputTokens"] === "number"
+          ? tu["inputTokens"]
+          : undefined;
+    const occ = buildContextOccupancy(used, tu["maxTokens"] as number | undefined);
     if (occ) return occ;
+  }
+  return null;
+}
+
+function isTurnResetEvent(turn: ProviderTurnRow): boolean {
+  if (turn.payload["local_command"] === "clear") return true;
+  if (turn.payload["trigger"] === "clear") return true;
+  if (turn.payload["type"] === "conversation_reset") return true;
+  const cmd = turn.payload["command"];
+  if (typeof cmd === "string" && cmd.trim() === "/clear") return true;
+  return false;
+}
+
+function getLastUsageTurnTimestamp(turns: readonly ProviderTurnRow[]): number | null {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i]!;
+    if (isRecord(turn.payload["turnTokenUsage"]) || isRecord(turn.payload["tokenUsage"])) {
+      const iso = turn.completedAt ?? turn.startedAt;
+      if (iso) {
+        const ms = Date.parse(iso);
+        if (Number.isFinite(ms)) return ms;
+      }
+      return null;
+    }
   }
   return null;
 }
@@ -113,12 +183,27 @@ function extractSubagentTitle(sub: SubagentRow): string {
 export class TelemetryMonitor {
   private readonly sqlitePath: string;
   private readonly transcriptIndex: ClaudeTranscriptIndex;
+  private readonly antigravityIndex: AntigravityTranscriptIndex;
+  private readonly autoCompactOptions: AutoCompactLookupOptions;
+  private readonly observedCacheByProvider = new Map<
+    string,
+    { readonly computedAt: number; readonly estimate: ObservedCacheEstimate }
+  >();
 
   constructor(options: TelemetryOptions = {}) {
-    this.sqlitePath = options.sqlitePath ?? resolveT3SqlitePath();
+    const env = options.env ?? process.env;
+    this.sqlitePath = options.sqlitePath ?? resolveT3SqlitePath(env);
     this.transcriptIndex = new ClaudeTranscriptIndex(
-      options.claudeProjectsDir ?? resolveClaudeProjectsDir(),
+      options.claudeProjectsDir ?? resolveClaudeProjectsDir(env),
     );
+    this.antigravityIndex = new AntigravityTranscriptIndex(
+      options.antigravityBrainDirs ?? resolveAntigravityBrainDirs(env),
+    );
+    this.autoCompactOptions = {
+      claudeSettingsPath: options.claudeSettingsPath ?? resolveClaudeSettingsPath(env),
+      codexConfigPath: options.codexConfigPath ?? resolveCodexConfigPath(env),
+      env,
+    };
   }
 
   listRecentThreads(limit = 20): readonly ThreadSnapshot[] {
@@ -154,11 +239,35 @@ export class TelemetryMonitor {
     }
   }
 
+  private getObservedCacheEstimate(
+    reader: T3SqliteReader,
+    provider: string,
+  ): ObservedCacheEstimate {
+    const now = Date.now();
+    const cached = this.observedCacheByProvider.get(provider);
+    if (cached && now - cached.computedAt < OBSERVED_CACHE_TTL_MS) {
+      return cached.estimate;
+    }
+    const recentTurns = reader.getRecentTurnsByProvider(provider);
+    const estimate = learnObservedCacheTtl(recentTurns);
+    this.observedCacheByProvider.set(provider, { computedAt: now, estimate });
+    return estimate;
+  }
+
+  private applyAutoCompact(provider: string, context: ContextOccupancy | null): ContextOccupancy | null {
+    if (!context) return null;
+    const rawMax = context.rawMaxTokens ?? context.maxTokens;
+    const detected = detectAutoCompactLimit(provider, rawMax, this.autoCompactOptions);
+    return applyAutoCompactToContext(context, detected);
+  }
+
   private buildSnapshot(reader: T3SqliteReader, threadId: string): ThreadSnapshot | null {
     const thread = reader.getThread(threadId);
     if (!thread) return null;
 
-    const parent = this.readAgentFromSqlite(reader, {
+    const parentProviderThreads = reader.getProviderThreads(thread.threadId);
+    const parentTurns = reader.getProviderTurns(thread.threadId);
+    const parent = this.readAgentFromSqliteData(reader, parentProviderThreads, parentTurns, {
       id: thread.threadId,
       role: "parent",
       title: thread.title,
@@ -171,11 +280,73 @@ export class TelemetryMonitor {
       fallbackModel: reader.getLatestRunModel(thread.threadId),
     });
 
-    const parentMaxTokens = parent.context?.maxTokens ?? null;
+    const parentRawMax = parent.context?.rawMaxTokens ?? parent.context?.maxTokens ?? null;
+    // Keep all subagents for the thread across mid-thread provider handoffs (#47140).
     const subagentRows = reader.getSubagents(threadId);
-    const subagents = subagentRows.map((sub) =>
-      this.readSubagent(reader, sub, parent.provider, parentMaxTokens),
+    const subagents: AgentMetrics[] = subagentRows.map((sub) =>
+      this.readSubagent(reader, sub, parent.provider, parentRawMax),
     );
+
+    // Discover transcript-only Antigravity subagents (#31298) with dedupe against SQLite rows.
+    const existingNativeIds = new Set<string>();
+    for (const sub of subagentRows) {
+      const nid = extractNativeTaskId(sub);
+      if (nid) existingNativeIds.add(nid.toLowerCase());
+      if (sub.childThreadId) existingNativeIds.add(sub.childThreadId.toLowerCase());
+    }
+    for (const pt of parentProviderThreads) {
+      if (pt.provider !== "antigravity") continue;
+      const parentNativeId = extractNativeThreadId(pt);
+      if (!parentNativeId) continue;
+      const childRefs = this.antigravityIndex.findChildRefs(parentNativeId);
+      for (const ref of childRefs) {
+        if (existingNativeIds.has(ref.conversationId.toLowerCase())) continue;
+        existingNativeIds.add(ref.conversationId.toLowerCase());
+        const filePath = this.antigravityIndex.findTranscript(ref.conversationId);
+        if (!filePath) continue;
+        const parsed = readAntigravityTranscriptFile(
+          filePath,
+          parent.provider === "antigravity" ? parentRawMax : null,
+        );
+        if (!parsed || (!parsed.cumulative && !parsed.context)) continue;
+        subagents.push({
+          id: `antigravity-transcript:${ref.conversationId}`,
+          role: "subagent",
+          title: ref.title,
+          provider: "antigravity",
+          model: parsed.model,
+          status: ref.status,
+          origin: "provider_native",
+          context: this.applyAutoCompact("antigravity", parsed.context),
+          cumulative: parsed.cumulative,
+          source: "antigravity_transcript",
+          startedAt: parsed.startedAt ?? ref.startedAt,
+          completedAt: ref.status === "completed" ? parsed.updatedAt : null,
+          updatedAt: parsed.updatedAt,
+        });
+      }
+    }
+
+    // Smart Cache info for the active lead thread.
+    let claudeTtl: "1h" | "5m" | null = null;
+    if (parent.provider === "claudeAgent") {
+      const latestClaudePt = parentProviderThreads.find((pt) => pt.provider === "claudeAgent");
+      const nativeSessionId = extractNativeThreadId(latestClaudePt);
+      if (nativeSessionId) {
+        const sessionFile = this.transcriptIndex.findBySessionId(nativeSessionId);
+        if (sessionFile) {
+          claudeTtl = readClaudeSessionCacheTtl(sessionFile);
+        }
+      }
+    }
+    const observed =
+      claudeTtl === null ? this.getObservedCacheEstimate(reader, parent.provider) : null;
+    const smartCache = buildSmartCacheInfo({
+      provider: parent.provider,
+      turns: parentTurns,
+      claudeTtl,
+      observed,
+    });
 
     const allAgents: readonly AgentMetrics[] = [parent, ...subagents];
     const activeAgentCount = allAgents.filter((a) => ACTIVE_STATUSES.has(a.status)).length;
@@ -191,6 +362,7 @@ export class TelemetryMonitor {
       totals,
       activeAgentCount,
       totalAgentCount: allAgents.length,
+      smartCache,
     };
   }
 
@@ -211,14 +383,69 @@ export class TelemetryMonitor {
   ): AgentMetrics {
     const providerThreads = reader.getProviderThreads(meta.id);
     const turns = reader.getProviderTurns(meta.id);
+    return this.readAgentFromSqliteData(reader, providerThreads, turns, meta);
+  }
 
-    const context =
-      extractContextFromProviderThreads(providerThreads) ?? extractContextFromTurns(turns);
+  private readAgentFromSqliteData(
+    reader: T3SqliteReader,
+    providerThreads: readonly ProviderThreadRow[],
+    turns: readonly ProviderTurnRow[],
+    meta: {
+      readonly id: string;
+      readonly role: "parent" | "subagent";
+      readonly title: string;
+      readonly provider: string;
+      readonly status: string;
+      readonly origin: string | null;
+      readonly startedAt: string | null;
+      readonly completedAt: string | null;
+      readonly updatedAt: string | null;
+      readonly fallbackModel: string | null;
+    },
+  ): AgentMetrics {
+    const latestPt = providerThreads[0];
+    const provider = latestPt?.provider ?? meta.provider;
+
+    // Detect /clear or fresh conversation reset so stale pre-clear context never lingers (#29951).
+    let rawContext: ContextOccupancy | null = null;
+    const latestTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
+    const clearIso = meta.role === "parent" ? reader.getLatestClearTimestamp(meta.id) : null;
+    const clearMs = clearIso ? Date.parse(clearIso) : NaN;
+    const lastUsageMs = getLastUsageTurnTimestamp(turns);
+
+    const clearedAfterLastUsage =
+      (Number.isFinite(clearMs) && (lastUsageMs === null || clearMs > lastUsageMs)) ||
+      (latestTurn !== undefined && isTurnResetEvent(latestTurn));
+
+    // Also check if the newest provider_thread has 0 turns and null contextUsage after an earlier one.
+    const latestPtHasTurns = latestPt
+      ? turns.some((t) => t.providerThreadId === latestPt.providerThreadId)
+      : false;
+    const freshSessionReset =
+      providerThreads.length > 1 &&
+      latestPt !== undefined &&
+      extractContextFromProviderThread(latestPt) === null &&
+      !latestPtHasTurns;
+
+    if (clearedAfterLastUsage || freshSessionReset) {
+      const prior =
+        extractContextFromProviderThreads(providerThreads) ?? extractContextFromTurns(turns);
+      rawContext = buildContextOccupancy(0, prior?.maxTokens ?? null);
+    } else if (latestPt) {
+      const latestPtTurns = turns.filter((t) => t.providerThreadId === latestPt.providerThreadId);
+      rawContext =
+        extractContextFromProviderThread(latestPt) ??
+        extractContextFromTurns(latestPtTurns) ??
+        extractContextFromProviderThreads(providerThreads) ??
+        extractContextFromTurns(turns);
+    } else {
+      rawContext = extractContextFromTurns(turns);
+    }
+
+    const context = this.applyAutoCompact(provider, rawContext);
     const cumulative = extractCumulativeFromTurns(turns);
     const model = extractModelFromTurns(turns) ?? meta.fallbackModel;
-    const provider = providerThreads[0]?.provider ?? meta.provider;
-    const status =
-      meta.role === "parent" ? (providerThreads[0]?.status ?? meta.status) : meta.status;
+    const status = meta.role === "parent" ? (latestPt?.status ?? meta.status) : meta.status;
     const source: UsageSource =
       cumulative !== null || context !== null ? "sqlite_turns" : "unavailable";
 
@@ -243,7 +470,7 @@ export class TelemetryMonitor {
     reader: T3SqliteReader,
     sub: SubagentRow,
     parentProvider: string,
-    parentMaxTokens: number | null,
+    parentRawMax: number | null,
   ): AgentMetrics {
     const title = extractSubagentTitle(sub);
     const subModel = extractSubagentModel(sub);
@@ -266,30 +493,54 @@ export class TelemetryMonitor {
       }
     }
 
-    if (sub.provider === "claudeAgent") {
-      const nativeId = extractNativeTaskId(sub);
-      if (nativeId) {
-        const transcriptPath = this.transcriptIndex.findByAgentId(nativeId);
-        if (transcriptPath) {
-          const sameProviderMax = parentProvider === "claudeAgent" ? parentMaxTokens : null;
-          const parsed = readClaudeTranscriptFile(transcriptPath, sameProviderMax);
-          if (parsed && (parsed.cumulative || parsed.context)) {
-            return {
-              id: sub.subagentId,
-              role: "subagent",
-              title,
-              provider: sub.provider,
-              model: parsed.model ?? subModel,
-              status: sub.status,
-              origin: sub.origin,
-              context: parsed.context,
-              cumulative: parsed.cumulative,
-              source: "claude_transcript",
-              startedAt: sub.startedAt,
-              completedAt: sub.completedAt,
-              updatedAt: sub.updatedAt,
-            };
-          }
+    const nativeId = extractNativeTaskId(sub);
+
+    if (sub.provider === "claudeAgent" && nativeId) {
+      const transcriptPath = this.transcriptIndex.findByAgentId(nativeId);
+      if (transcriptPath) {
+        const sameProviderMax = parentProvider === "claudeAgent" ? parentRawMax : null;
+        const parsed = readClaudeTranscriptFile(transcriptPath, sameProviderMax);
+        if (parsed && (parsed.cumulative || parsed.context)) {
+          return {
+            id: sub.subagentId,
+            role: "subagent",
+            title,
+            provider: sub.provider,
+            model: parsed.model ?? subModel,
+            status: sub.status,
+            origin: sub.origin,
+            context: this.applyAutoCompact(sub.provider, parsed.context),
+            cumulative: parsed.cumulative,
+            source: "claude_transcript",
+            startedAt: sub.startedAt,
+            completedAt: sub.completedAt,
+            updatedAt: sub.updatedAt,
+          };
+        }
+      }
+    }
+
+    if (sub.provider === "antigravity" && nativeId) {
+      const transcriptPath = this.antigravityIndex.findTranscript(nativeId);
+      if (transcriptPath) {
+        const sameProviderMax = parentProvider === "antigravity" ? parentRawMax : null;
+        const parsed = readAntigravityTranscriptFile(transcriptPath, sameProviderMax);
+        if (parsed && (parsed.cumulative || parsed.context)) {
+          return {
+            id: sub.subagentId,
+            role: "subagent",
+            title,
+            provider: sub.provider,
+            model: parsed.model ?? subModel,
+            status: sub.status,
+            origin: sub.origin,
+            context: this.applyAutoCompact(sub.provider, parsed.context),
+            cumulative: parsed.cumulative,
+            source: "antigravity_transcript",
+            startedAt: sub.startedAt,
+            completedAt: sub.completedAt,
+            updatedAt: sub.updatedAt,
+          };
         }
       }
     }

@@ -124,7 +124,10 @@ describe("SettingsStore and shim", () => {
 
     const reloaded = new SettingsStore(path.join(dir, "settings.json"));
     expect(reloaded.get()).toEqual(updated);
-    expect(normalizeSettings({ corner: "invalid" as never }).corner).toBe("bottom-right");
+    expect(normalizeSettings({ corner: "invalid" as never }).corner).toBe("composer-top");
+    expect(normalizeSettings({ corner: "composer-bar" }).corner).toBe("composer-bar");
+    expect(normalizeSettings({ customAutoCompactTokens: 400_000 }).customAutoCompactTokens).toBe(400_000);
+    expect(normalizeSettings({ customAutoCompactTokens: 100 }).customAutoCompactTokens).toBeNull();
   });
 
   it("generates a fail-open shim that always requires _app.asar", () => {

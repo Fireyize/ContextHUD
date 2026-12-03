@@ -203,4 +203,62 @@ export class T3SqliteReader {
       payload: parseJsonObject(r["payload_json"]),
     }));
   }
+
+  /**
+   * Recent turns for a single provider across threads, ordered chronologically per provider thread.
+   * Used for empirical Smart Cache lifetime observation.
+   */
+  getRecentTurnsByProvider(provider: string, limit = 160): readonly ProviderTurnRow[] {
+    try {
+      const stmt = this.db.prepare(`
+        SELECT pt.provider_turn_id, pt.thread_id, pt.provider_thread_id, pt.ordinal,
+               pt.status, pt.started_at, pt.completed_at, pt.payload_json
+        FROM orchestration_v2_projection_provider_turns pt
+        JOIN orchestration_v2_projection_provider_threads pth
+          ON pth.provider_thread_id = pt.provider_thread_id
+        WHERE pth.provider = ?
+        ORDER BY pt.rowid DESC
+        LIMIT ?
+      `);
+      const rows = stmt.all(provider, limit).map((r) => ({
+        providerTurnId: asString(r["provider_turn_id"]),
+        threadId: asString(r["thread_id"]),
+        providerThreadId: asString(r["provider_thread_id"]),
+        ordinal: asNumber(r["ordinal"]),
+        status: asString(r["status"], "unknown"),
+        startedAt: asNullableString(r["started_at"]),
+        completedAt: asNullableString(r["completed_at"]),
+        payload: parseJsonObject(r["payload_json"]),
+      }));
+      return rows.reverse();
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Returns the latest `/clear` or `conversation_reset` message timestamp for a thread,
+   * if the messages projection table is present.
+   */
+  getLatestClearTimestamp(threadId: string): string | null {
+    try {
+      const stmt = this.db.prepare(`
+        SELECT created_at, updated_at, role, search_text, payload_json
+        FROM orchestration_v2_projection_messages
+        WHERE thread_id = ?
+          AND (
+            TRIM(COALESCE(search_text, '')) = '/clear'
+            OR payload_json LIKE '%"conversation_reset"%'
+            OR payload_json LIKE '%"local_command":"clear"%'
+          )
+        ORDER BY COALESCE(updated_at, created_at) DESC, rowid DESC
+        LIMIT 1
+      `);
+      const r = stmt.get(threadId);
+      if (!r) return null;
+      return asNullableString(r["updated_at"]) ?? asNullableString(r["created_at"]);
+    } catch {
+      return null;
+    }
+  }
 }

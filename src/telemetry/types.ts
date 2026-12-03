@@ -1,12 +1,38 @@
 export type AgentRole = "parent" | "subagent";
 
-export type UsageSource = "sqlite_turns" | "claude_transcript" | "unavailable";
+export type UsageSource =
+  | "sqlite_turns"
+  | "claude_transcript"
+  | "antigravity_transcript"
+  | "unavailable";
 
-/** Current context window fill. May drop after compaction. */
+export type AutoCompactSource =
+  | "claude_settings"
+  | "claude_env"
+  | "codex_config"
+  | "user_override"
+  | "catalog";
+
+/** Current context window fill. May drop after compaction or /clear. */
 export interface ContextOccupancy {
   readonly usedTokens: number;
+  /** Effective context limit driving `ratio` (auto-compact limit when active, else catalog max). */
   readonly maxTokens: number | null;
+  /** Full model catalog window when an auto-compact limit narrows `maxTokens`. */
+  readonly rawMaxTokens?: number | null;
+  readonly autoCompactTokens?: number | null;
+  readonly autoCompactSource?: AutoCompactSource | null;
   readonly ratio: number | null;
+}
+
+export type CacheTtlSource = "exact_claude_1h" | "exact_claude_5m" | "observed" | "none";
+
+export interface SmartCacheInfo {
+  readonly hitRatio: number | null;
+  readonly lastTurnAt: string | null;
+  readonly ttlSeconds: number | null;
+  readonly ttlSource: CacheTtlSource;
+  readonly sampleCount: number;
 }
 
 /** Cumulative token consumption across execution. Never resets on compaction. */
@@ -47,9 +73,14 @@ export interface ThreadSnapshot {
   readonly totals: CumulativeUsage | null;
   readonly activeAgentCount: number;
   readonly totalAgentCount: number;
+  readonly smartCache?: SmartCacheInfo | null;
 }
 
 export interface TelemetryOptions {
   readonly sqlitePath?: string;
   readonly claudeProjectsDir?: string;
+  readonly claudeSettingsPath?: string;
+  readonly codexConfigPath?: string;
+  readonly antigravityBrainDirs?: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
 }

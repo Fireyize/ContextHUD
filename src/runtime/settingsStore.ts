@@ -9,6 +9,8 @@ import {
 import { resolveSettingsPath } from "../shared/paths.js";
 
 const VALID_CORNERS = new Set<OverlayCorner>([
+  "composer-top",
+  "composer-bar",
   "bottom-right",
   "bottom-left",
   "top-right",
@@ -18,6 +20,14 @@ const VALID_CORNERS = new Set<OverlayCorner>([
 function clampRatio(value: unknown, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.round(Math.min(0.99, Math.max(0.1, value)) * 100) / 100;
+}
+
+function normalizeCustomTokens(value: unknown, fallback: number | null): number | null {
+  if (value === null) return null;
+  if (typeof value === "number" && Number.isFinite(value) && value >= 10_000) {
+    return Math.min(10_000_000, Math.trunc(value));
+  }
+  return fallback;
 }
 
 export function normalizeSettings(
@@ -45,6 +55,14 @@ export function normalizeSettings(
       typeof raw.showCacheBreakdown === "boolean"
         ? raw.showCacheBreakdown
         : base.showCacheBreakdown,
+    useAutoCompactWindow:
+      typeof raw.useAutoCompactWindow === "boolean"
+        ? raw.useAutoCompactWindow
+        : base.useAutoCompactWindow,
+    customAutoCompactTokens:
+      "customAutoCompactTokens" in raw
+        ? normalizeCustomTokens(raw.customAutoCompactTokens, base.customAutoCompactTokens)
+        : base.customAutoCompactTokens,
   };
 }
 
