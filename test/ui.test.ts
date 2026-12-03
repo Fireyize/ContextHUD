@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { DEFAULT_OVERLAY_SETTINGS } from "../src/shared/contract.js";
 import type { ThreadSnapshot } from "../src/telemetry/types.js";
-import { buildOverlayViewModel, getContextSeverity } from "../src/ui/model.js";
+import { buildOverlayViewModel, buildSmartCacheViewModel, getContextSeverity } from "../src/ui/model.js";
 import { parseActiveThreadRoute } from "../src/ui/route.js";
 
 describe("parseActiveThreadRoute", () => {
@@ -124,5 +124,73 @@ describe("buildOverlayViewModel", () => {
     expect(vm.subagents[1]?.id).toBe("sub-done");
     expect(vm.subagents[1]?.contextLabel).toBe("—");
     expect(vm.subagents[1]?.cumulativeLabel).toBe("—");
+    expect(vm.totalRequestCount).toBe(15);
+    expect(vm.parent?.breakdownBars.map((b) => b.kind)).toEqual([
+      "cached",
+      "uncached",
+      "write",
+      "output",
+    ]);
+    expect(vm.parent?.breakdownBars.find((b) => b.kind === "cached")?.percent).toBe(87);
+  });
+
+  it("classifies Smart Cache warming, active, cooling, and cold states clearly", () => {
+    const baseTime = Date.parse("2026-12-03T01:00:00Z");
+
+    const warming = buildSmartCacheViewModel(
+      {
+        hitRatio: 0,
+        lastTurnAt: "2026-12-03T00:55:00Z",
+        ttlSeconds: 3600,
+        ttlSource: "exact_claude_1h",
+        sampleCount: 1,
+      },
+      baseTime,
+    );
+    expect(warming?.state).toBe("warming");
+    expect(warming?.pillLabel).toBe("Cache warming");
+    expect(warming?.compactTimer).toBe("55m");
+
+    const warm = buildSmartCacheViewModel(
+      {
+        hitRatio: 0.94,
+        lastTurnAt: "2026-12-03T00:47:00Z",
+        ttlSeconds: 3600,
+        ttlSource: "exact_claude_1h",
+        sampleCount: 3,
+      },
+      baseTime,
+    );
+    expect(warm?.state).toBe("warm");
+    expect(warm?.pillLabel).toBe("Cache 94%");
+    expect(warm?.compactTimer).toBe("47m");
+
+    const cooling = buildSmartCacheViewModel(
+      {
+        hitRatio: 0.94,
+        lastTurnAt: "2026-12-03T00:05:00Z",
+        ttlSeconds: 3600,
+        ttlSource: "exact_claude_1h",
+        sampleCount: 3,
+      },
+      baseTime,
+    );
+    expect(cooling?.state).toBe("cooling");
+    expect(cooling?.pillLabel).toBe("Cache 94%");
+    expect(cooling?.compactTimer).toBe("5m left");
+
+    const cold = buildSmartCacheViewModel(
+      {
+        hitRatio: 0.99,
+        lastTurnAt: "2026-12-02T23:30:00Z",
+        ttlSeconds: 3600,
+        ttlSource: "exact_claude_1h",
+        sampleCount: 3,
+      },
+      baseTime,
+    );
+    expect(cold?.state).toBe("cold");
+    expect(cold?.pillLabel).toBe("Cache cold");
+    expect(cold?.compactTimer).toBe("");
   });
 });

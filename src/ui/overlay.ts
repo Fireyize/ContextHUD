@@ -45,32 +45,63 @@ function isComposerCorner(corner: OverlayCorner): boolean {
   return corner === "composer-top" || corner === "composer-bar";
 }
 
-function renderCachePill(sc: SmartCacheViewModel): string {
+function getCacheIcon(state: SmartCacheViewModel["state"]): string {
+  if (state === "cold") return LUCIDE_ICONS.snowflake;
+  if (state === "warming") return LUCIDE_ICONS.clock;
+  return LUCIDE_ICONS.flame;
+}
+
+function renderCachePill(sc: SmartCacheViewModel, interactive = true): string {
+  const tag = interactive ? "button" : "span";
+  const attrs = interactive ? ` type="button" data-action="toggle-details"` : "";
+  const sepHidden = sc.compactTimer.length === 0 ? ` style="display:none"` : "";
+
   return `
-    <span class="cache-pill num" data-cache-state="${sc.state}" title="${escapeHtml(sc.pillTitle)}">
-      ${LUCIDE_ICONS.flame}
-      <span>${sc.hitPercent}%</span>
-      <span class="cache-pill-sep">·</span>
-      <span class="cache-pill-timer" data-cache-timer>${escapeHtml(sc.compactTimer)}</span>
-    </span>
+    <${tag} class="cache-pill num"${attrs} data-cache-state="${sc.state}" title="${escapeHtml(sc.pillTitle)}">
+      <span class="cache-pill-icon" data-cache-icon>${getCacheIcon(sc.state)}</span>
+      <span data-cache-label>${escapeHtml(sc.pillLabel)}</span>
+      <span class="cache-pill-sep" data-cache-sep${sepHidden}>·</span>
+      <span class="cache-pill-timer" data-cache-timer${sepHidden}>${escapeHtml(sc.compactTimer)}</span>
+    </${tag}>
   `;
 }
 
-function renderBreakdownCells(agent: AgentRowViewModel): string {
-  if (agent.breakdownCells.length === 0) {
-    return `<div class="muted">No token breakdown yet</div>`;
+function renderBreakdownBars(agent: AgentRowViewModel, compact = false): string {
+  if (agent.breakdownBars.length === 0) {
+    return `<div class="muted" style="font-size:11px;">No token breakdown yet</div>`;
   }
-  const cellsHtml = agent.breakdownCells
+
+  const stackedHtml = !compact
+    ? `<div class="stacked-bar" title="Cumulative token mix">
+         ${agent.breakdownBars
+           .filter((b) => b.percent > 0)
+           .map((b) => `<div class="seg-${b.kind}" style="width:${b.percent}%"></div>`)
+           .join("")}
+       </div>`
+    : "";
+
+  const rowsHtml = agent.breakdownBars
     .map(
-      (cell) => `
-        <div class="detail-cell">
-          <div class="detail-cell-label">${escapeHtml(cell.label)}</div>
-          <div class="detail-cell-value num">${escapeHtml(cell.value)}</div>
+      (b) => `
+        <div class="bk-row${compact ? " compact" : ""}">
+          <span class="bk-label"><span class="bk-dot seg-${b.kind}"></span>${escapeHtml(b.label)}</span>
+          <div class="bk-track"><div class="bk-fill seg-${b.kind}" style="width:${b.percent}%"></div></div>
+          <span class="bk-val num">${escapeHtml(b.value)}<span class="bk-pct">${b.percent}%</span></span>
         </div>
       `,
     )
     .join("");
-  return `<div class="detail-grid">${cellsHtml}</div>`;
+
+  return `${stackedHtml}<div class="breakdown-list">${rowsHtml}</div>`;
+}
+
+function renderCacheExplain(sc: SmartCacheViewModel): string {
+  return `
+    <div class="cache-explain" data-cache-state="${sc.state}" title="${escapeHtml(sc.pillTitle)}">
+      <span class="cache-explain-title" data-cache-explain-title>${escapeHtml(sc.explainTitle)}</span>
+      <span class="muted num" data-cache-explain-detail>${escapeHtml(sc.explainDetail)}</span>
+    </div>
+  `;
 }
 
 function renderAgentRow(agent: AgentRowViewModel, isExpanded: boolean): string {
@@ -104,12 +135,105 @@ function renderAgentRow(agent: AgentRowViewModel, isExpanded: boolean): string {
           ? `<div class="agent-detail">
                <div class="detail-meta">
                  <span>${escapeHtml(agent.model)}</span>
-                 <span>${escapeHtml(agent.sourceLabel)}</span>
+                 <span class="num">${agent.requestCount !== null ? `${agent.requestCount} turns · ` : ""}${escapeHtml(agent.sourceLabel)}</span>
                </div>
-               ${renderBreakdownCells(agent)}
+               ${renderBreakdownBars(agent, true)}
              </div>`
           : ""
       }
+    </div>
+  `;
+}
+
+function renderDockAgentItem(agent: AgentRowViewModel, isExpanded: boolean): string {
+  const pulseHtml = agent.isActive ? `<span class="pulse-dot" title="Running"></span>` : "";
+  const barHtml =
+    agent.contextPercent !== null
+      ? `<div class="bar-track sub-track"><div class="bar-fill" data-severity="${agent.severity}" style="width:${agent.contextPercent}%"></div></div>`
+      : "";
+  const pctColor =
+    agent.severity === "critical"
+      ? ` style="color:var(--destructive,#ef4444)"`
+      : agent.severity === "warn"
+        ? ` style="color:var(--warning,#f59e0b)"`
+        : "";
+
+  return `
+    <div class="sub-dock-item" data-done="${!agent.isActive}">
+      <button class="sub-dock-item-btn" type="button" data-action="toggle-agent" data-agent-id="${escapeHtml(agent.id)}" aria-expanded="${isExpanded}">
+        <div class="agent-top">
+          <div class="agent-name" title="${escapeHtml(agent.title)}">
+            ${pulseHtml}
+            ${renderProviderIcon(agent.provider, 11)}
+            <span class="agent-title-text">${escapeHtml(agent.title)}</span>
+          </div>
+          <span class="num" style="font-size:11px;font-weight:550;"${pctColor}>${escapeHtml(agent.contextLabel)}</span>
+        </div>
+        ${barHtml}
+        <div class="sub-dock-meta num">
+          <span>${escapeHtml(agent.contextDetail)}</span>
+          <span>${escapeHtml(agent.cumulativeLabel)} tot</span>
+        </div>
+      </button>
+      ${
+        isExpanded
+          ? `<div class="agent-detail">
+               <div class="detail-meta">
+                 <span>${escapeHtml(agent.model)}</span>
+                 <span class="num">${agent.requestCount !== null ? `${agent.requestCount} turns` : escapeHtml(agent.sourceLabel)}</span>
+               </div>
+               ${renderBreakdownBars(agent, true)}
+             </div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function renderSubagentsSideDock(
+  vm: OverlayViewModel,
+  completedOpen: boolean,
+  expandedAgents: ReadonlySet<string>,
+): string {
+  if (!vm.hasThread || vm.subagents.length === 0) return "";
+
+  const headerRight =
+    vm.runningSubagents.length > 0
+      ? `<span class="sub-dock-live num"><span class="pulse-dot"></span>${vm.runningSubagents.length} live</span>`
+      : `<span class="num">${vm.subagents.length} total</span>`;
+
+  const runningHtml = vm.runningSubagents
+    .map((s) => renderDockAgentItem(s, expandedAgents.has(s.id)))
+    .join("");
+
+  const completedHtml =
+    vm.completedSubagents.length > 0
+      ? `<button class="accordion-btn" type="button" data-action="toggle-completed" aria-expanded="${completedOpen}">
+           <span class="accordion-left">
+             ${completedOpen ? LUCIDE_ICONS.chevronDown : LUCIDE_ICONS.chevronRight}
+             <span>Completed</span>
+           </span>
+           <span class="num">${vm.completedSubagents.length}</span>
+         </button>
+         ${
+           completedOpen
+             ? vm.completedSubagents
+                 .map((s) => renderDockAgentItem(s, expandedAgents.has(s.id)))
+                 .join("")
+             : ""
+         }`
+      : "";
+
+  return `
+    <div class="sub-dock-card" aria-label="Thread subagents">
+      <div class="sub-dock-head">
+        <span>Subagents</span>
+        ${headerRight}
+      </div>
+      <div class="sub-dock-body">
+        ${runningHtml}
+        ${completedHtml}
+      </div>
     </div>
   `;
 }
@@ -166,6 +290,14 @@ function renderSettingsPopover(settings: OverlaySettings): string {
             <div class="toggle-meta">
               <span class="toggle-label">Compact button</span>
               <span class="toggle-sub">One-click /compact shortcut</span>
+            </div>
+            <span class="switch" aria-hidden="true"></span>
+          </button>
+
+          <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showSubagentSideDock" aria-checked="${settings.showSubagentSideDock}">
+            <div class="toggle-meta">
+              <span class="toggle-label">Side subagents dock</span>
+              <span class="toggle-sub">Show subagents in right chat margin</span>
             </div>
             <span class="switch" aria-hidden="true"></span>
           </button>
@@ -255,14 +387,19 @@ function renderDetailsPopover(
   settings: OverlaySettings,
   completedOpen: boolean,
   expandedAgents: ReadonlySet<string>,
+  showSubagentsInline: boolean,
 ): string {
   const pctWidth = vm.leadContextPercent ?? 0;
+  const turnsLabel =
+    vm.totalRequestCount !== null && vm.totalRequestCount > 0
+      ? `${vm.totalRequestCount} turn${vm.totalRequestCount === 1 ? "" : "s"} · `
+      : "";
 
   return `
     <div class="popover" role="dialog" aria-label="T3Tokens thread details">
       <div class="pop-header">
         ${vm.provider ? renderProviderIcon(vm.provider, 14) : LUCIDE_ICONS.layers}
-        <div class="pop-title" title="${escapeHtml(vm.title)}">${escapeHtml(vm.title)}</div>
+        <div class="pop-title" title="${escapeHtml(vm.title)}">${escapeHtml(vm.parent?.model && vm.parent.model !== "unknown model" ? vm.parent.model : vm.title)}</div>
         <button class="icon-btn" type="button" data-action="open-settings" title="Settings">${LUCIDE_ICONS.settings}</button>
         <button class="icon-btn" type="button" data-action="close-popover" title="Close">${LUCIDE_ICONS.close}</button>
       </div>
@@ -295,27 +432,25 @@ function renderDetailsPopover(
                     : ""
                 }
 
-                <div class="detail-pills-row">
-                  ${settings.showSmartCache && vm.smartCache ? renderCachePill(vm.smartCache) : ""}
-                </div>
-
                 <div class="total-strip">
                   <span class="muted">Thread total (${escapeHtml(vm.agentsBadge)})</span>
-                  <span class="num" style="font-weight:550;">${escapeHtml(vm.totalTokensLabel)}</span>
+                  <span class="num" style="font-weight:550;">${turnsLabel}${escapeHtml(vm.totalTokensLabel)}</span>
                 </div>
 
-                ${vm.parent ? renderBreakdownCells(vm.parent) : ""}
+                ${vm.parent ? renderBreakdownBars(vm.parent) : ""}
+
+                ${settings.showSmartCache && vm.smartCache ? renderCacheExplain(vm.smartCache) : ""}
               </div>
 
               ${
-                vm.runningSubagents.length > 0
+                showSubagentsInline && vm.runningSubagents.length > 0
                   ? `<div class="section-header"><span>Running subagents</span><span class="num">${vm.runningSubagents.length}</span></div>
                      ${vm.runningSubagents.map((s) => renderAgentRow(s, expandedAgents.has(s.id))).join("")}`
                   : ""
               }
 
               ${
-                vm.completedSubagents.length > 0
+                showSubagentsInline && vm.completedSubagents.length > 0
                   ? `<button class="accordion-btn" type="button" data-action="toggle-completed" aria-expanded="${completedOpen}">
                        <span class="accordion-left">
                          ${completedOpen ? LUCIDE_ICONS.chevronDown : LUCIDE_ICONS.chevronRight}
@@ -344,12 +479,16 @@ function renderComposerBarHtml(
   settings: OverlaySettings,
   popoverMode: PopoverMode,
   compactNotice: { readonly kind: "ok" | "warn"; readonly text: string } | null,
+  sideDockShowing: boolean,
 ): string {
   if (!vm.hasThread) {
     return `
-      <div class="bar-group">
-        <div class="ctx-row" style="justify-content:flex-end;">
-          <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="T3Tokens settings">${LUCIDE_ICONS.settings}</button>
+      <div class="bar-dock">
+        <div class="bar-scrim"></div>
+        <div class="bar-group">
+          <div class="ctx-row" style="justify-content:flex-end;">
+            <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="T3Tokens settings">${LUCIDE_ICONS.settings}</button>
+          </div>
         </div>
       </div>
     `;
@@ -360,7 +499,7 @@ function renderComposerBarHtml(
   const showCacheBar = settings.showSmartCache && settings.smartCacheStyle === "bar" && vm.smartCache;
 
   const subPillHtml =
-    vm.subagents.length > 0
+    vm.subagents.length > 0 && !sideDockShowing
       ? `<button class="sub-pill num" type="button" data-action="toggle-details" aria-expanded="${popoverMode === "details"}" title="${vm.subagents.length} subagent(s) in thread">
            ${vm.activeSubagentCount > 0 ? `<span class="pulse-dot"></span>` : LUCIDE_ICONS.layers}
            <span>${vm.activeSubagentCount > 0 ? `${vm.activeSubagentCount} live` : `${vm.subagents.length}`}</span>
@@ -371,50 +510,52 @@ function renderComposerBarHtml(
     ? `<div class="notice" data-kind="${compactNotice.kind}">${LUCIDE_ICONS.alert}<span>${escapeHtml(compactNotice.text)}</span></div>`
     : "";
 
+  const barTitle = vm.leadAutoCompactNote
+    ? `Lead context ${vm.leadContextDetail} (${vm.leadAutoCompactNote}) · Click for breakdown`
+    : `Lead context ${vm.leadContextDetail} · Total ${vm.totalTokensLabel} · Click for breakdown`;
+
   return `
     ${noticeHtml}
-    <div class="bar-group">
-      <div class="ctx-row">
-        <button class="ctx-trigger" type="button" data-action="toggle-details" title="Lead context ${escapeHtml(vm.leadContextDetail)} · Click for breakdown">
-          ${renderProviderIcon(vm.provider, 13)}
-          <span class="ctx-pct num">${escapeHtml(vm.leadContextLabel)}</span>
-        </button>
+    <div class="bar-dock">
+      <div class="bar-scrim"></div>
+      <div class="bar-group">
+        <div class="ctx-row">
+          <button class="ctx-hit-area" type="button" data-action="toggle-details" aria-expanded="${popoverMode === "details"}" title="${escapeHtml(barTitle)}">
+            ${renderProviderIcon(vm.provider, 13)}
+            <span class="ctx-pct num">${escapeHtml(vm.leadContextLabel)}</span>
+            <div class="bar-track">
+              <div class="bar-fill" data-severity="${vm.leadSeverity}" style="width:${pctWidth}%"></div>
+            </div>
+            ${settings.showTokenCount ? `<span class="ctx-tokens num">${escapeHtml(vm.leadContextDetail)}</span>` : ""}
+          </button>
 
-        <div class="bar-track" title="${escapeHtml(vm.leadAutoCompactNote ? `${vm.leadContextDetail} (${vm.leadAutoCompactNote})` : vm.leadContextDetail)}">
-          <div class="bar-fill" data-severity="${vm.leadSeverity}" style="width:${pctWidth}%"></div>
+          <div class="bar-right">
+            ${showCachePill && vm.smartCache ? renderCachePill(vm.smartCache, true) : ""}
+            ${subPillHtml}
+            ${
+              settings.showCompactButton
+                ? `<button class="action-chip" type="button" data-action="compact" title="Insert /compact into composer">${LUCIDE_ICONS.minimize}<span>Compact</span></button>`
+                : ""
+            }
+            <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="T3Tokens settings">${LUCIDE_ICONS.settings}</button>
+          </div>
         </div>
 
-        <div class="bar-right">
-          ${
-            settings.showTokenCount
-              ? `<button class="token-meta-btn num" type="button" data-action="toggle-details" title="Thread total ${escapeHtml(vm.totalTokensLabel)} · Click for breakdown">${escapeHtml(vm.leadContextDetail)}</button>`
-              : ""
-          }
-          ${showCachePill && vm.smartCache ? renderCachePill(vm.smartCache) : ""}
-          ${subPillHtml}
-          ${
-            settings.showCompactButton
-              ? `<button class="action-chip" type="button" data-action="compact" title="Insert /compact into composer">${LUCIDE_ICONS.minimize}<span>Compact</span></button>`
-              : ""
-          }
-          <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="T3Tokens settings">${LUCIDE_ICONS.settings}</button>
-        </div>
+        ${
+          showCacheBar && vm.smartCache
+            ? `<div class="cache-bar-row" data-action="toggle-details" title="${escapeHtml(vm.smartCache.pillTitle)}">
+                 <span class="cache-bar-label num" data-cache-state="${vm.smartCache.state}" data-cache-label>${escapeHtml(vm.smartCache.pillLabel)}</span>
+                 <div class="bar-track cache-track">
+                   <div class="bar-fill cache-fill" data-cache-state="${vm.smartCache.state}" style="width:${vm.smartCache.state === "cold" ? 100 : vm.smartCache.hitPercent}%"></div>
+                 </div>
+                 <div class="bar-right">
+                   <span class="cache-bar-meta num" data-cache-status>${escapeHtml(vm.smartCache.statusLabel)}</span>
+                   <span class="cache-bar-spacer"></span>
+                 </div>
+               </div>`
+            : ""
+        }
       </div>
-
-      ${
-        showCacheBar && vm.smartCache
-          ? `<div class="cache-bar-row" title="${escapeHtml(vm.smartCache.pillTitle)}">
-               <span class="cache-bar-pct num">${vm.smartCache.hitPercent}%</span>
-               <div class="bar-track cache-track">
-                 <div class="bar-fill cache-fill" data-cache-state="${vm.smartCache.state}" style="width:${vm.smartCache.hitPercent}%"></div>
-               </div>
-               <div class="bar-right">
-                 <span class="cache-bar-meta num" data-cache-status>Cache · ${escapeHtml(vm.smartCache.statusLabel)}</span>
-                 <span class="cache-bar-spacer"></span>
-               </div>
-             </div>`
-          : ""
-      }
     </div>
   `;
 }
@@ -441,7 +582,7 @@ function renderCornerPillHtml(
 
   const cacheHtml =
     settings.showSmartCache && vm.smartCache
-      ? `<span class="pill-sep"></span>${renderCachePill(vm.smartCache)}`
+      ? `<span class="pill-sep"></span>${renderCachePill(vm.smartCache, false)}`
       : "";
 
   const subHtml =
@@ -520,8 +661,10 @@ function mountOverlay(bridge: T3TokensBridge): void {
   const popoverSlot = document.createElement("div");
   popoverSlot.className = "popover-anchor";
   const barSlot = document.createElement("div");
+  const subDockSlot = document.createElement("div");
+  subDockSlot.className = "sub-dock-slot";
 
-  root.append(popoverSlot, barSlot);
+  root.append(popoverSlot, barSlot, subDockSlot);
   shadow.append(styleEl, root);
 
   const attachHost = (): void => {
@@ -540,6 +683,7 @@ function mountOverlay(bridge: T3TokensBridge): void {
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let anchorRaf: number | null = null;
   let composerAnchored = false;
+  let sideDockRoom = false;
   let observedComposer: HTMLElement | null = null;
 
   const clearInlineCoords = (): void => {
@@ -549,6 +693,12 @@ function mountOverlay(bridge: T3TokensBridge): void {
     host.style.left = "";
     host.style.width = "";
     host.style.removeProperty("--t3t-max-pop-h");
+    subDockSlot.style.left = "";
+    subDockSlot.style.bottom = "";
+    subDockSlot.style.width = "";
+    subDockSlot.style.removeProperty("--t3t-dock-max-h");
+    subDockSlot.removeAttribute("data-visible");
+    sideDockRoom = false;
   };
 
   const applyAnchorPosition = (): boolean => {
@@ -591,7 +741,46 @@ function mountOverlay(bridge: T3TokensBridge): void {
     host.style.bottom = `${bottom}px`;
     host.style.setProperty("--t3t-max-pop-h", `${maxPopHeight}px`);
     composerAnchored = true;
+
+    const rightGutter = window.innerWidth - rect.right;
+    if (settings.showSubagentSideDock && rightGutter >= 232) {
+      const dockLeft = Math.round(rect.right + 14);
+      const dockWidth = Math.min(252, Math.max(204, Math.round(rightGutter - 28)));
+      const dockBottom = Math.max(14, Math.round(window.innerHeight - rect.bottom));
+      const dockMaxHeight = Math.max(180, Math.min(440, Math.round(rect.bottom - 56)));
+      subDockSlot.style.left = `${dockLeft}px`;
+      subDockSlot.style.bottom = `${dockBottom}px`;
+      subDockSlot.style.width = `${dockWidth}px`;
+      subDockSlot.style.setProperty("--t3t-dock-max-h", `${dockMaxHeight}px`);
+      sideDockRoom = true;
+    } else {
+      subDockSlot.removeAttribute("data-visible");
+      sideDockRoom = false;
+    }
+
     return true;
+  };
+
+  const renderSideDockOnly = (vm?: OverlayViewModel): void => {
+    if (!settings.enabled || !composerAnchored || !sideDockRoom || !settings.showSubagentSideDock) {
+      subDockSlot.removeAttribute("data-visible");
+      subDockSlot.innerHTML = "";
+      return;
+    }
+    const model = vm ?? buildOverlayViewModel(snapshot, settings);
+    if (!model.hasThread || model.subagents.length === 0) {
+      subDockSlot.removeAttribute("data-visible");
+      subDockSlot.innerHTML = "";
+      return;
+    }
+    const existingBody = subDockSlot.querySelector<HTMLElement>(".sub-dock-body");
+    const prevScrollTop = existingBody?.scrollTop ?? 0;
+    subDockSlot.innerHTML = renderSubagentsSideDock(model, completedOpen, expandedAgents);
+    subDockSlot.setAttribute("data-visible", "true");
+    const nextBody = subDockSlot.querySelector<HTMLElement>(".sub-dock-body");
+    if (nextBody && prevScrollTop > 0) {
+      nextBody.scrollTop = prevScrollTop;
+    }
   };
 
   const renderBarOnly = (): void => {
@@ -601,15 +790,20 @@ function mountOverlay(bridge: T3TokensBridge): void {
     if (!settings.enabled) {
       popoverSlot.innerHTML = "";
       barSlot.innerHTML = "";
+      subDockSlot.removeAttribute("data-visible");
+      subDockSlot.innerHTML = "";
       return;
     }
 
     const anchored = applyAnchorPosition();
     root.className = anchored ? "root composer-shell" : "root corner-shell";
     const vm = buildOverlayViewModel(snapshot, settings);
+    const sideDockShowing =
+      anchored && sideDockRoom && settings.showSubagentSideDock && vm.hasThread && vm.subagents.length > 0;
     barSlot.innerHTML = anchored
-      ? renderComposerBarHtml(vm, settings, popoverMode, compactNotice)
+      ? renderComposerBarHtml(vm, settings, popoverMode, compactNotice, sideDockShowing)
       : renderCornerPillHtml(vm, settings, popoverMode, compactNotice);
+    renderSideDockOnly(vm);
   };
 
   const renderPopoverOnly = (): void => {
@@ -624,7 +818,19 @@ function mountOverlay(bridge: T3TokensBridge): void {
       popoverSlot.innerHTML = renderSettingsPopover(settings);
     } else {
       const vm = buildOverlayViewModel(snapshot, settings);
-      popoverSlot.innerHTML = renderDetailsPopover(vm, settings, completedOpen, expandedAgents);
+      const sideDockShowing =
+        composerAnchored &&
+        sideDockRoom &&
+        settings.showSubagentSideDock &&
+        vm.hasThread &&
+        vm.subagents.length > 0;
+      popoverSlot.innerHTML = renderDetailsPopover(
+        vm,
+        settings,
+        completedOpen,
+        expandedAgents,
+        !sideDockShowing,
+      );
     }
 
     const nextBody = popoverSlot.querySelector<HTMLElement>(".pop-body");
@@ -643,8 +849,9 @@ function mountOverlay(bridge: T3TokensBridge): void {
     anchorRaf = window.requestAnimationFrame(() => {
       anchorRaf = null;
       const wasAnchored = composerAnchored;
+      const hadDockRoom = sideDockRoom;
       const nowAnchored = applyAnchorPosition();
-      if (wasAnchored !== nowAnchored) {
+      if (wasAnchored !== nowAnchored || hadDockRoom !== sideDockRoom) {
         renderAll();
       }
     });
@@ -658,18 +865,35 @@ function mountOverlay(bridge: T3TokensBridge): void {
     const sc = buildSmartCacheViewModel(snapshot.smartCache, Date.now());
     if (!sc) return;
 
+    const showTimer = sc.compactTimer.length > 0;
+    shadow.querySelectorAll<HTMLElement>("[data-cache-label]").forEach((el) => {
+      if (el.textContent !== sc.pillLabel) el.textContent = sc.pillLabel;
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-sep]").forEach((el) => {
+      el.style.display = showTimer ? "" : "none";
+    });
     shadow.querySelectorAll<HTMLElement>("[data-cache-timer]").forEach((el) => {
+      el.style.display = showTimer ? "" : "none";
       if (el.textContent !== sc.compactTimer) el.textContent = sc.compactTimer;
     });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-icon]").forEach((el) => {
+      const nextIcon = getCacheIcon(sc.state);
+      if (el.innerHTML !== nextIcon) el.innerHTML = nextIcon;
+    });
     shadow.querySelectorAll<HTMLElement>("[data-cache-status]").forEach((el) => {
-      const next = `Cache · ${sc.statusLabel}`;
-      if (el.textContent !== next) el.textContent = next;
+      if (el.textContent !== sc.statusLabel) el.textContent = sc.statusLabel;
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-explain-title]").forEach((el) => {
+      if (el.textContent !== sc.explainTitle) el.textContent = sc.explainTitle;
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-explain-detail]").forEach((el) => {
+      if (el.textContent !== sc.explainDetail) el.textContent = sc.explainDetail;
     });
     shadow.querySelectorAll<HTMLElement>("[data-cache-state]").forEach((el) => {
       if (el.getAttribute("data-cache-state") !== sc.state) {
         el.setAttribute("data-cache-state", sc.state);
       }
-      if (el.classList.contains("cache-pill")) {
+      if (el.classList.contains("cache-pill") || el.classList.contains("cache-explain")) {
         el.title = sc.pillTitle;
       }
     });
@@ -710,12 +934,14 @@ function mountOverlay(bridge: T3TokensBridge): void {
     } else if (action === "toggle-completed") {
       completedOpen = !completedOpen;
       renderPopoverOnly();
+      renderSideDockOnly();
     } else if (action === "toggle-agent") {
       const id = target.dataset["agentId"];
       if (id) {
         if (expandedAgents.has(id)) expandedAgents.delete(id);
         else expandedAgents.add(id);
         renderPopoverOnly();
+        renderSideDockOnly();
       }
     } else if (action === "compact") {
       const result = tryInsertCompactIntoComposer();
@@ -731,6 +957,7 @@ function mountOverlay(bridge: T3TokensBridge): void {
         | "showTokenCount"
         | "showSmartCache"
         | "showCompactButton"
+        | "showSubagentSideDock"
         | "useAutoCompactWindow"
         | undefined;
       if (!key) return;

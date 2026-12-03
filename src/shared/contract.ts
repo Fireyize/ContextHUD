@@ -47,6 +47,7 @@ export interface OverlaySettings {
   readonly showSmartCache: boolean;
   readonly smartCacheStyle: SmartCacheStyle;
   readonly showCompactButton: boolean;
+  readonly showSubagentSideDock: boolean;
   readonly warnThreshold: number;
   readonly criticalThreshold: number;
   readonly showCacheBreakdown: boolean;
@@ -63,6 +64,7 @@ export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
   showSmartCache: true,
   smartCacheStyle: "pill",
   showCompactButton: false,
+  showSubagentSideDock: true,
   warnThreshold: 0.7,
   criticalThreshold: 0.85,
   showCacheBreakdown: true,

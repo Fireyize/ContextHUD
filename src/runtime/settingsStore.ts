@@ -73,6 +73,10 @@ export function normalizeSettings(
       typeof raw.showCompactButton === "boolean"
         ? raw.showCompactButton
         : base.showCompactButton,
+    showSubagentSideDock:
+      typeof raw.showSubagentSideDock === "boolean"
+        ? raw.showSubagentSideDock
+        : base.showSubagentSideDock,
     warnThreshold,
     criticalThreshold,
     showCacheBreakdown:

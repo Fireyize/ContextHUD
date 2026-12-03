@@ -9,20 +9,32 @@ import type {
 } from "../telemetry/types.js";
 
 export type ContextSeverity = "normal" | "warn" | "critical" | "unknown";
-export type SmartCacheState = "warm" | "cooling" | "cold" | "unknown";
+export type SmartCacheState = "warm" | "cooling" | "cold" | "warming" | "unknown";
+export type BreakdownKind = "cached" | "uncached" | "write" | "output" | "thinking";
 
 export interface BreakdownCell {
   readonly label: string;
   readonly value: string;
 }
 
+export interface BreakdownBarItem {
+  readonly kind: BreakdownKind;
+  readonly label: string;
+  readonly value: string;
+  readonly percent: number;
+  readonly rawTokens: number;
+}
+
 export interface SmartCacheViewModel {
   readonly state: SmartCacheState;
   readonly hitPercent: number;
   readonly hitLabel: string;
+  readonly pillLabel: string;
   readonly compactTimer: string;
   readonly statusLabel: string;
   readonly badgeLabel: string;
+  readonly explainTitle: string;
+  readonly explainDetail: string;
   readonly pillTitle: string;
 }
 
@@ -40,8 +52,10 @@ export interface AgentRowViewModel {
   readonly autoCompactNote: string | null;
   readonly severity: ContextSeverity;
   readonly cumulativeLabel: string;
+  readonly requestCount: number | null;
   readonly breakdownLabel: string | null;
   readonly breakdownCells: readonly BreakdownCell[];
+  readonly breakdownBars: readonly BreakdownBarItem[];
   readonly sourceLabel: string;
 }
 
@@ -50,6 +64,7 @@ export interface OverlayViewModel {
   readonly title: string;
   readonly provider: string;
   readonly totalTokensLabel: string;
+  readonly totalRequestCount: number | null;
   readonly leadContextLabel: string;
   readonly leadContextDetail: string;
   readonly leadContextPercent: number | null;
@@ -181,29 +196,73 @@ export function buildSmartCacheViewModel(
           : `~${formatDurationShort(info.ttlSeconds)} observed`;
 
     if (remaining > 0) {
-      const state: SmartCacheState = remaining <= info.ttlSeconds * 0.2 ? "cooling" : "warm";
       const prefix = isExact ? "" : "~";
-      const compactTimer = `${prefix}${formatDurationShort(remaining)}`;
-      const statusLabel = `${compactTimer} left`;
+      const remainingText = `${prefix}${formatDurationShort(remaining)}`;
+      const statusLabel = `${remainingText} left`;
+
+      if (hitPercent === 0) {
+        return {
+          state: "warming",
+          hitPercent,
+          hitLabel: "Warming",
+          pillLabel: "Cache warming",
+          compactTimer: remainingText,
+          statusLabel,
+          badgeLabel,
+          explainTitle: "Prompt cache warming up",
+          explainDetail: `Cached for ${remainingText} · next turn reuses`,
+          pillTitle: `Prompt cache warming up · valid for ${remainingText} (${badgeLabel})`,
+        };
+      }
+
+      const state: SmartCacheState = remaining <= info.ttlSeconds * 0.2 ? "cooling" : "warm";
+      const compactTimer = state === "cooling" ? statusLabel : remainingText;
       return {
         state,
         hitPercent,
         hitLabel: `${hitPct} hit`,
+        pillLabel: `Cache ${hitPct}`,
         compactTimer,
         statusLabel,
         badgeLabel,
-        pillTitle: `Smart Cache: ${hitPct} hit · ${statusLabel} (${badgeLabel})`,
+        explainTitle:
+          state === "cooling" ? "Prompt cache expiring soon" : "Prompt cache active",
+        explainDetail:
+          state === "cooling"
+            ? `Send within ${remainingText} to keep warm`
+            : `${hitPct} reused · ${statusLabel}`,
+        pillTitle: `Prompt cache ${state === "cooling" ? "expiring soon" : "active"}: ${hitPct} hit · ${statusLabel} (${badgeLabel})`,
       };
     }
 
+    const idleText = formatDurationShort(idleSec);
     return {
       state: "cold",
       hitPercent,
       hitLabel: `${hitPct} last`,
-      compactTimer: "Cold",
-      statusLabel: `Cold · ${formatDurationShort(idleSec)} idle`,
+      pillLabel: "Cache cold",
+      compactTimer: "",
+      statusLabel: `Cold · ${idleText} idle`,
       badgeLabel,
-      pillTitle: `Smart Cache: likely cold after ${formatDurationShort(idleSec)} idle (${badgeLabel})`,
+      explainTitle: "Prompt cache expired",
+      explainDetail: `Idle ${idleText} · next turn rebuilds`,
+      pillTitle: `Prompt cache expired after ${idleText} idle (last turn ${hitPct}, ${badgeLabel})`,
+    };
+  }
+
+  if (hitPercent === 0) {
+    const ago = idleSec !== null ? formatDurationShort(idleSec) : "";
+    return {
+      state: "warming",
+      hitPercent,
+      hitLabel: "Warming",
+      pillLabel: "Cache warming",
+      compactTimer: ago,
+      statusLabel: ago ? `${ago} ago` : "Turn 1",
+      badgeLabel: "Live",
+      explainTitle: "Prompt cache warming up",
+      explainDetail: "No cached reads yet · next turn reuses",
+      pillTitle: "Prompt cache warming up · no cached reads yet",
     };
   }
 
@@ -214,10 +273,13 @@ export function buildSmartCacheViewModel(
     state,
     hitPercent,
     hitLabel: `${hitPct} hit`,
-    compactTimer,
+    pillLabel: state === "warm" ? `Cache ${hitPct}` : "Cache cold",
+    compactTimer: state === "warm" ? compactTimer : "",
     statusLabel,
     badgeLabel: "Live",
-    pillTitle: `Smart Cache: ${hitPct} hit · last turn ${statusLabel}`,
+    explainTitle: state === "warm" ? "Prompt cache active" : "Prompt cache low",
+    explainDetail: `${hitPct} reused · last turn ${statusLabel}`,
+    pillTitle: `Prompt cache: ${hitPct} hit · last turn ${statusLabel}`,
   };
 }
 
@@ -235,6 +297,29 @@ export function formatBreakdown(usage: CumulativeUsage | null): string | null {
     parts.push(`think ${formatTokens(usage.reasoningTokens)}`);
   }
   return parts.join(" · ");
+}
+
+function buildBreakdownBars(usage: CumulativeUsage | null): readonly BreakdownBarItem[] {
+  if (!usage) return [];
+  const rawEntries: { kind: BreakdownKind; label: string; tokens: number; alwaysShow: boolean }[] = [
+    { kind: "cached", label: "Cached", tokens: Math.max(0, usage.cachedInputTokens), alwaysShow: true },
+    { kind: "uncached", label: "Uncached", tokens: Math.max(0, usage.uncachedInputTokens), alwaysShow: true },
+    { kind: "write", label: "Cache write", tokens: Math.max(0, usage.cacheCreationTokens), alwaysShow: false },
+    { kind: "output", label: "Output", tokens: Math.max(0, usage.outputTokens), alwaysShow: true },
+    { kind: "thinking", label: "Thinking", tokens: Math.max(0, usage.reasoningTokens), alwaysShow: false },
+  ];
+
+  const visible = rawEntries.filter((e) => e.alwaysShow || e.tokens > 0);
+  const sum = visible.reduce((acc, e) => acc + e.tokens, 0);
+  if (sum <= 0) return [];
+
+  return visible.map((e) => ({
+    kind: e.kind,
+    label: e.label,
+    value: formatTokens(e.tokens),
+    percent: Math.round((e.tokens / sum) * 100),
+    rawTokens: e.tokens,
+  }));
 }
 
 function buildBreakdownCells(usage: CumulativeUsage | null): readonly BreakdownCell[] {
@@ -284,8 +369,10 @@ function buildAgentRow(agent: AgentMetrics, settings: OverlaySettings): AgentRow
     autoCompactNote: ctx.autoCompactNote,
     severity: getContextSeverity(effectiveContext, settings),
     cumulativeLabel: agent.cumulative ? formatTokens(agent.cumulative.totalTokens) : "—",
+    requestCount: agent.cumulative ? agent.cumulative.requestCount : null,
     breakdownLabel: settings.showCacheBreakdown ? formatBreakdown(agent.cumulative) : null,
     breakdownCells: buildBreakdownCells(agent.cumulative),
+    breakdownBars: buildBreakdownBars(agent.cumulative),
     sourceLabel: formatSourceLabel(agent.source),
   };
 }
@@ -301,6 +388,7 @@ export function buildOverlayViewModel(
       title: "No active thread",
       provider: "",
       totalTokensLabel: "—",
+      totalRequestCount: null,
       leadContextLabel: "—",
       leadContextDetail: "Open a thread to inspect live usage",
       leadContextPercent: null,
@@ -338,6 +426,7 @@ export function buildOverlayViewModel(
     title: snapshot.title,
     provider: snapshot.provider,
     totalTokensLabel: snapshot.totals ? formatTokens(snapshot.totals.totalTokens) : "—",
+    totalRequestCount: snapshot.totals ? snapshot.totals.requestCount : null,
     leadContextLabel: parentRow.contextLabel,
     leadContextDetail: parentRow.contextDetail,
     leadContextPercent: parentRow.contextPercent,
