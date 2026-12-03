@@ -82,6 +82,7 @@ interface RemoteThreadState {
   activeProviderThreadId: string | null;
   updatedAt: string | null;
   latestClearAt: string | null;
+  hasFullSnapshot?: boolean;
   providerThreads: Record<string, RemoteProviderThread>;
   providerTurns: Record<string, RemoteProviderTurn>;
   subagents: Record<string, RemoteSubagent>;
@@ -95,11 +96,16 @@ export interface SerializedRemoteTelemetryState {
 
 interface ContextHudWsTapState {
   installed: boolean;
+  fetchInstalled?: boolean;
   onFrame: ((data: unknown) => void) | null;
+  onHttpSnapshot?: ((data: unknown) => void) | null;
   getState: (() => SerializedRemoteTelemetryState) | null;
 }
 
 const WS_TAP_KEY = "__contexthudWsTap";
+const T3_CONNECTION_RUNTIME_DB = "t3code:connection-runtime";
+const T3_THREAD_STORE = "thread";
+const THREAD_SNAPSHOT_PATH_RE = /\/api\/orchestration\/threads\/[^/?#]+(?:\/bounded)?\/?$/i;
 
 let sharedTextDecoder: TextDecoder | null = null;
 
@@ -290,6 +296,50 @@ function pickLaterIso(a: string | null, b: string | null): string | null {
   if (!Number.isFinite(ma)) return b;
   if (!Number.isFinite(mb)) return a;
   return mb >= ma ? b : a;
+}
+
+function isNewerOrEqualIso(candidate: string | null, baseline: string | null): boolean {
+  if (!candidate) return false;
+  if (!baseline) return true;
+  const mc = Date.parse(candidate);
+  const mb = Date.parse(baseline);
+  if (!Number.isFinite(mc)) return false;
+  if (!Number.isFinite(mb)) return true;
+  return mc >= mb;
+}
+
+export function isThreadSnapshotFetchUrl(rawUrl: string): boolean {
+  if (!rawUrl || !rawUrl.includes("/api/orchestration/threads/")) return false;
+  try {
+    const parsed = new URL(rawUrl, "http://localhost");
+    return THREAD_SNAPSHOT_PATH_RE.test(parsed.pathname);
+  } catch {
+    const pathOnly = rawUrl.split(/[?#]/, 1)[0] ?? "";
+    return THREAD_SNAPSHOT_PATH_RE.test(pathOnly);
+  }
+}
+
+function isMatchingThreadSnapshotFetch(input: unknown, init?: unknown): boolean {
+  let rawUrl = "";
+  let requestMethod: string | undefined;
+
+  if (typeof input === "string") {
+    rawUrl = input;
+  } else if (input instanceof URL) {
+    rawUrl = input.href;
+  } else if (isRecord(input) && typeof input["url"] === "string") {
+    rawUrl = input["url"];
+    if (typeof input["method"] === "string") {
+      requestMethod = input["method"];
+    }
+  }
+
+  if (!isThreadSnapshotFetchUrl(rawUrl)) return false;
+
+  const initMethod =
+    isRecord(init) && typeof init["method"] === "string" ? init["method"] : undefined;
+  const method = (initMethod ?? requestMethod ?? "GET").toUpperCase();
+  return method === "GET";
 }
 
 function buildContextWithStreamAutoCompact(
@@ -486,6 +536,42 @@ export class RemoteTelemetryStore {
     return this.threads.has(threadId);
   }
 
+  hasFullSnapshot(threadId: string): boolean {
+    const state = this.threads.get(threadId);
+    if (!state) return false;
+    if (state.hasFullSnapshot !== undefined) return state.hasFullSnapshot;
+    return (
+      Object.keys(state.providerThreads).length > 0 ||
+      Object.keys(state.providerTurns).length > 0
+    );
+  }
+
+  private finalizeTouched(touched: ReadonlySet<string>): readonly string[] {
+    if (touched.size === 0) return [];
+    this.evictIfNeeded();
+
+    // Also notify any parent thread whose subagent references an updated childThreadId.
+    const notifyIds = new Set<string>(touched);
+    for (const state of this.threads.values()) {
+      for (const sub of Object.values(state.subagents)) {
+        if (sub.childThreadId && touched.has(sub.childThreadId)) {
+          notifyIds.add(state.threadId);
+        }
+      }
+    }
+
+    for (const id of notifyIds) {
+      for (const listener of this.listeners) {
+        try {
+          listener(id);
+        } catch {
+          // Never allow listener errors to disrupt telemetry ingestion.
+        }
+      }
+    }
+    return Array.from(notifyIds);
+  }
+
   ingestRawFrame(rawData: unknown): readonly string[] {
     const text = decodeFrameToText(rawData);
     if (!text || !text.includes('"Chunk"')) return [];
@@ -519,29 +605,100 @@ export class RemoteTelemetryStore {
       }
     }
 
-    if (touched.size === 0) return [];
-    this.evictIfNeeded();
+    return this.finalizeTouched(touched);
+  }
 
-    // Also notify any parent thread whose subagent references an updated childThreadId.
-    const notifyIds = new Set<string>(touched);
-    for (const state of this.threads.values()) {
-      for (const sub of Object.values(state.subagents)) {
-        if (sub.childThreadId && touched.has(sub.childThreadId)) {
-          notifyIds.add(state.threadId);
+  /**
+   * Ingests a passive HTTP thread snapshot response (`/api/orchestration/threads/:id`
+   * or `/api/orchestration/threads/:id/bounded`, with or without `ids` string interning).
+   */
+  ingestHttpSnapshot(rawData: unknown): readonly string[] {
+    let parsed: unknown;
+    if (isRecord(rawData)) {
+      parsed = rawData;
+    } else {
+      const text = decodeFrameToText(rawData);
+      if (!text || !text.includes('"projection"')) return [];
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return [];
+      }
+    }
+
+    if (!isRecord(parsed) || !isRecord(parsed["projection"])) return [];
+    const projection = parsed["projection"];
+    if (Array.isArray(parsed["ids"])) {
+      decodeProjectionIds(projection, parsed["ids"]);
+    }
+
+    const threadId = this.applySnapshotProjection(projection);
+    if (!threadId) return [];
+    return this.finalizeTouched(new Set([threadId]));
+  }
+
+  /**
+   * Ingests a cached thread record from T3 Code's local IndexedDB (`t3code:connection-runtime`,
+   * store `thread`). Never overwrites a live full snapshot already in memory; if only partial
+   * live events arrived first, merges them on top of the cached projection.
+   */
+  ingestCachedThreadRecord(
+    rawRecord: unknown,
+    expectedThreadId?: string,
+  ): { readonly threadId: string | null; readonly childThreadIds: readonly string[] } {
+    let parsed: unknown;
+    if (typeof rawRecord === "string") {
+      if (!rawRecord.includes('"projection"')) {
+        return { threadId: null, childThreadIds: [] };
+      }
+      try {
+        parsed = JSON.parse(rawRecord);
+      } catch {
+        return { threadId: null, childThreadIds: [] };
+      }
+    } else if (isRecord(rawRecord)) {
+      parsed = rawRecord;
+    } else {
+      return { threadId: null, childThreadIds: [] };
+    }
+
+    if (!isRecord(parsed)) return { threadId: null, childThreadIds: [] };
+
+    const snapshotEnvelope = isRecord(parsed["snapshot"]) ? parsed["snapshot"] : parsed;
+    const projection = snapshotEnvelope["projection"];
+    if (!isRecord(projection)) return { threadId: null, childThreadIds: [] };
+
+    const ids = Array.isArray(snapshotEnvelope["ids"])
+      ? snapshotEnvelope["ids"]
+      : Array.isArray(parsed["ids"])
+        ? parsed["ids"]
+        : null;
+    if (ids) {
+      decodeProjectionIds(projection, ids);
+    }
+
+    const threadObj = projection["thread"];
+    const recordThreadId = isRecord(threadObj) ? asNonEmptyString(threadObj["id"]) : null;
+    if (!recordThreadId) return { threadId: null, childThreadIds: [] };
+    if (expectedThreadId && recordThreadId !== expectedThreadId) {
+      return { threadId: null, childThreadIds: [] };
+    }
+
+    const childThreadIds: string[] = [];
+    if (Array.isArray(projection["subagents"])) {
+      for (const raw of projection["subagents"]) {
+        if (!isRecord(raw)) continue;
+        const childId = asNonEmptyString(raw["childThreadId"]);
+        if (childId && childId !== recordThreadId && !childThreadIds.includes(childId)) {
+          childThreadIds.push(childId);
         }
       }
     }
 
-    for (const id of notifyIds) {
-      for (const listener of this.listeners) {
-        try {
-          listener(id);
-        } catch {
-          // Never allow listener errors to disrupt WebSocket ingestion.
-        }
-      }
-    }
-    return Array.from(notifyIds);
+    const threadId = this.applySnapshotProjection(projection, { mergeWithExisting: true });
+    if (!threadId) return { threadId: null, childThreadIds };
+    this.finalizeTouched(new Set([threadId]));
+    return { threadId, childThreadIds };
   }
 
   private applyStreamItem(item: Record<string, unknown>): string | null {
@@ -558,11 +715,19 @@ export class RemoteTelemetryStore {
     return null;
   }
 
-  private applySnapshotProjection(projection: Record<string, unknown>): string | null {
+  private applySnapshotProjection(
+    projection: Record<string, unknown>,
+    options: { readonly mergeWithExisting?: boolean } = {},
+  ): string | null {
     const thread = projection["thread"];
     if (!isRecord(thread)) return null;
     const threadId = asNonEmptyString(thread["id"]);
     if (!threadId) return null;
+
+    const existing = options.mergeWithExisting ? this.threads.get(threadId) : undefined;
+    if (options.mergeWithExisting && existing && this.hasFullSnapshot(threadId)) {
+      return null;
+    }
 
     const providerThreads: Record<string, RemoteProviderThread> = {};
     if (Array.isArray(projection["providerThreads"])) {
@@ -621,12 +786,58 @@ export class RemoteTelemetryStore {
       activeProviderThreadId: asNonEmptyString(thread["activeProviderThreadId"]),
       updatedAt: asNonEmptyString(thread["updatedAt"]) ?? asNonEmptyString(projection["updatedAt"]),
       latestClearAt,
+      hasFullSnapshot: true,
       providerThreads,
       providerTurns,
       subagents,
       runs,
       lastTouchedMs: Date.now(),
     };
+
+    // Preserve newer incremental live events that arrived before cached IDB hydration finished.
+    if (existing) {
+      for (const [id, pt] of Object.entries(existing.providerThreads)) {
+        const cached = state.providerThreads[id];
+        if (!cached || isNewerOrEqualIso(pt.updatedAt, cached.updatedAt)) {
+          state.providerThreads[id] = pt;
+        }
+      }
+      for (const [id, turn] of Object.entries(existing.providerTurns)) {
+        const cached = state.providerTurns[id];
+        if (!cached) {
+          state.providerTurns[id] = turn;
+        } else if (
+          isNewerOrEqualIso(
+            turn.completedAt ?? turn.startedAt,
+            cached.completedAt ?? cached.startedAt,
+          )
+        ) {
+          const merged = parseProviderTurn(turn.raw, cached);
+          if (merged) state.providerTurns[id] = merged;
+        }
+      }
+      for (const [id, sub] of Object.entries(existing.subagents)) {
+        const cached = state.subagents[id];
+        if (!cached || isNewerOrEqualIso(sub.updatedAt, cached.updatedAt)) {
+          state.subagents[id] = sub;
+        }
+      }
+      for (const [id, run] of Object.entries(existing.runs)) {
+        if (!state.runs[id]) state.runs[id] = run;
+      }
+      state.latestClearAt = pickLaterIso(state.latestClearAt, existing.latestClearAt);
+      if (existing.activeProviderThreadId && isNewerOrEqualIso(existing.updatedAt, state.updatedAt)) {
+        state.activeProviderThreadId = existing.activeProviderThreadId;
+      } else if (!state.activeProviderThreadId && existing.activeProviderThreadId) {
+        state.activeProviderThreadId = existing.activeProviderThreadId;
+      }
+      state.updatedAt = pickLaterIso(state.updatedAt, existing.updatedAt);
+      if (state.title === "Untitled thread" && existing.title !== "Untitled thread") {
+        state.title = existing.title;
+      }
+      state.providerInstanceId ??= existing.providerInstanceId;
+      state.modelSelectionModel ??= existing.modelSelectionModel;
+    }
 
     this.threads.set(threadId, state);
     return threadId;
@@ -639,6 +850,7 @@ export class RemoteTelemetryStore {
     if (!type || !threadId || !isRecord(payload)) return null;
 
     let state = this.threads.get(threadId);
+    let createdShell = false;
     if (!state) {
       if (type === "thread.created") {
         state = {
@@ -649,6 +861,7 @@ export class RemoteTelemetryStore {
           activeProviderThreadId: asNonEmptyString(payload["activeProviderThreadId"]),
           updatedAt: asNonEmptyString(payload["updatedAt"]) ?? asNonEmptyString(event["occurredAt"]),
           latestClearAt: null,
+          hasFullSnapshot: false,
           providerThreads: {},
           providerTurns: {},
           subagents: {},
@@ -658,7 +871,33 @@ export class RemoteTelemetryStore {
         this.threads.set(threadId, state);
         return threadId;
       }
-      return null;
+
+      const canInitFromEvent =
+        type === "provider-thread.updated" ||
+        type === "provider-turn.updated" ||
+        type === "subagent.updated" ||
+        type === "run.created" ||
+        type === "run.updated" ||
+        (type === "message.updated" && isClearMessage(payload)) ||
+        (type.startsWith("thread.") && payload["id"] === threadId);
+      if (!canInitFromEvent) return null;
+
+      state = {
+        threadId,
+        title: "Untitled thread",
+        providerInstanceId: null,
+        modelSelectionModel: null,
+        activeProviderThreadId: null,
+        updatedAt: asNonEmptyString(event["occurredAt"]),
+        latestClearAt: null,
+        hasFullSnapshot: false,
+        providerThreads: {},
+        providerTurns: {},
+        subagents: {},
+        runs: {},
+        lastTouchedMs: Date.now(),
+      };
+      createdShell = true;
     }
 
     const occurredAt = asNonEmptyString(event["occurredAt"]);
@@ -668,7 +907,11 @@ export class RemoteTelemetryStore {
       const pt = parseProviderThread(payload);
       if (pt) {
         state.providerThreads[pt.id] = pt;
-        if (pt.appThreadId === threadId && pt.status !== "archived" && pt.status !== "closed") {
+        if (
+          (pt.appThreadId === threadId || (pt.appThreadId === null && !state.activeProviderThreadId)) &&
+          pt.status !== "archived" &&
+          pt.status !== "closed"
+        ) {
           state.activeProviderThreadId = pt.id;
         }
         mutated = true;
@@ -706,6 +949,8 @@ export class RemoteTelemetryStore {
     } else if (type.startsWith("thread.") && payload["id"] === threadId) {
       const title = asNonEmptyString(payload["title"]);
       if (title) state.title = title;
+      const providerInstanceId = asNonEmptyString(payload["providerInstanceId"]);
+      if (providerInstanceId) state.providerInstanceId = providerInstanceId;
       const activePt = asNonEmptyString(payload["activeProviderThreadId"]);
       if (activePt) state.activeProviderThreadId = activePt;
       const model = extractModelFromSelection(payload["modelSelection"]);
@@ -716,6 +961,9 @@ export class RemoteTelemetryStore {
     if (!mutated) return null;
     if (occurredAt) state.updatedAt = occurredAt;
     state.lastTouchedMs = Date.now();
+    if (createdShell) {
+      this.threads.set(threadId, state);
+    }
     return threadId;
   }
 
@@ -980,10 +1228,60 @@ export class RemoteTelemetryStore {
 
 let activeStore: RemoteTelemetryStore | null = null;
 
+function installFetchTap(
+  win: Record<string, unknown>,
+  tap: ContextHudWsTapState,
+): void {
+  if (tap.fetchInstalled) return;
+  const nativeFetch = win["fetch"] as
+    | ((input: unknown, init?: unknown) => Promise<Response>)
+    | undefined;
+  if (typeof nativeFetch !== "function") return;
+
+  try {
+    const observedFetch = new Proxy(nativeFetch, {
+      apply(target, thisArg, args) {
+        const result = Reflect.apply(target, thisArg, args);
+        try {
+          if (
+            isMatchingThreadSnapshotFetch(args[0], args[1]) &&
+            result &&
+            typeof (result as PromiseLike<unknown>).then === "function"
+          ) {
+            void (result as Promise<Response>)
+              .then((response) => {
+                if (!response || response.status !== 200) return;
+                const ct = response.headers?.get?.("content-type") ?? "";
+                if (ct && !/json/i.test(ct)) return;
+                if (typeof response.clone !== "function") return;
+                return response
+                  .clone()
+                  .text()
+                  .then((text) => {
+                    tap.onHttpSnapshot?.(text);
+                  });
+              })
+              .catch(() => {
+                // Fail-open: never affect T3 Code's fetch or emit unhandled rejections.
+              });
+          }
+        } catch {
+          // Fail-open: never disrupt T3 Code's fetch call.
+        }
+        return result;
+      },
+    });
+    win["fetch"] = observedFetch;
+    tap.fetchInstalled = true;
+  } catch {
+    // Fail-open if fetch is non-configurable.
+  }
+}
+
 /**
- * Installs a strictly passive, read-only WebSocket message observer on `globalThis.WebSocket`.
- * Idempotent across hot-reloads: existing sockets keep forwarding incoming frames to the active
- * store, and previously captured remote thread state transfers seamlessly to the new UI bundle.
+ * Installs strictly passive, read-only WebSocket and HTTP snapshot observers on `globalThis`.
+ * Idempotent across hot-reloads: existing sockets and fetch wrapper keep forwarding to the
+ * active store, and previously captured remote thread state transfers seamlessly.
  */
 export function installPassiveWebSocketObserver(
   win: Record<string, unknown> = globalThis as Record<string, unknown>,
@@ -1005,18 +1303,28 @@ export function installPassiveWebSocketObserver(
     existingTap.onFrame = (data) => {
       store.ingestRawFrame(data);
     };
+    existingTap.onHttpSnapshot = (data) => {
+      store.ingestHttpSnapshot(data);
+    };
     existingTap.getState = () => store.exportState();
+    installFetchTap(win, existingTap);
     return store;
   }
 
   const tap: ContextHudWsTapState = {
     installed: true,
+    fetchInstalled: false,
     onFrame: (data) => {
       store.ingestRawFrame(data);
+    },
+    onHttpSnapshot: (data) => {
+      store.ingestHttpSnapshot(data);
     },
     getState: () => store.exportState(),
   };
   win[WS_TAP_KEY] = tap;
+
+  installFetchTap(win, tap);
 
   const NativeWebSocket = win["WebSocket"] as
     | (new (url: string | URL, protocols?: string | string[]) => WebSocket)
@@ -1049,6 +1357,197 @@ export function installPassiveWebSocketObserver(
   }
 
   return store;
+}
+
+export interface HydrateRemoteThreadOptions {
+  readonly threadId: string;
+  readonly environmentId?: string | null;
+  readonly viaEnvironmentId?: string | null;
+  readonly indexedDb?: IDBFactory | null;
+}
+
+function idbRequestToPromise<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    req.addEventListener("success", () => resolve(req.result), { once: true });
+    req.addEventListener("error", () => reject(req.error ?? new Error("IndexedDB request error")), {
+      once: true,
+    });
+  });
+}
+
+function openExistingT3RuntimeDb(idb: IDBFactory): Promise<IDBDatabase | null> {
+  return new Promise<IDBDatabase | null>((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null): void => {
+      if (settled) return;
+      settled = true;
+      resolve(db);
+    };
+
+    try {
+      const req = idb.open(T3_CONNECTION_RUNTIME_DB);
+      req.addEventListener(
+        "upgradeneeded",
+        () => {
+          // Never create or alter T3 Code's IndexedDB schema.
+          try {
+            req.transaction?.abort();
+          } catch {
+            // Ignore abort errors.
+          }
+          finish(null);
+        },
+        { once: true },
+      );
+      req.addEventListener("blocked", () => finish(null), { once: true });
+      req.addEventListener("error", () => finish(null), { once: true });
+      req.addEventListener(
+        "success",
+        () => {
+          const db = req.result;
+          if (settled) {
+            try {
+              db.close();
+            } catch {
+              // Ignore close errors.
+            }
+            return;
+          }
+          try {
+            db.addEventListener("versionchange", () => {
+              try {
+                db.close();
+              } catch {
+                // Ignore close errors.
+              }
+            });
+          } catch {
+            // Ignore mocks without versionchange support.
+          }
+          finish(db);
+        },
+        { once: true },
+      );
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+/**
+ * Passively reads an already-cached thread snapshot from T3 Code's local IndexedDB
+ * (`t3code:connection-runtime`, store `thread`) when a remote/linked chat was loaded from
+ * cache without crossing WebSocket or HTTP. Strictly read-only: never creates or upgrades
+ * the database, never writes, and always closes its handle immediately.
+ */
+export async function hydrateRemoteThreadFromIndexedDb(
+  store: RemoteTelemetryStore,
+  options: HydrateRemoteThreadOptions,
+): Promise<boolean> {
+  if (!options.threadId || store.hasFullSnapshot(options.threadId)) {
+    return false;
+  }
+
+  const idb =
+    options.indexedDb !== undefined
+      ? options.indexedDb
+      : typeof globalThis !== "undefined"
+        ? ((globalThis as { indexedDB?: IDBFactory }).indexedDB ?? null)
+        : null;
+  if (!idb || typeof idb.open !== "function") {
+    return false;
+  }
+
+  try {
+    if (typeof idb.databases === "function") {
+      const dbs = await idb.databases().catch(() => null);
+      if (Array.isArray(dbs) && !dbs.some((entry) => entry?.name === T3_CONNECTION_RUNTIME_DB)) {
+        return false;
+      }
+    }
+
+    const db = await openExistingT3RuntimeDb(idb);
+    if (!db) return false;
+
+    try {
+      if (!db.objectStoreNames?.contains?.(T3_THREAD_STORE)) {
+        return false;
+      }
+
+      const readSingleKey = (key: string): Promise<unknown> => {
+        const tx = db.transaction(T3_THREAD_STORE, "readonly");
+        return idbRequestToPromise(tx.objectStore(T3_THREAD_STORE).get(key)).catch(() => undefined);
+      };
+
+      const readAllKeys = (): Promise<readonly IDBValidKey[]> => {
+        const tx = db.transaction(T3_THREAD_STORE, "readonly");
+        const os = tx.objectStore(T3_THREAD_STORE);
+        if (typeof os.getAllKeys !== "function") return Promise.resolve([]);
+        return idbRequestToPromise(os.getAllKeys()).catch(() => []);
+      };
+
+      const candidateKeys: string[] = [];
+      if (options.environmentId) {
+        candidateKeys.push(`${options.environmentId}:${options.threadId}`);
+      }
+      if (options.viaEnvironmentId && options.viaEnvironmentId !== options.environmentId) {
+        candidateKeys.push(`${options.viaEnvironmentId}:${options.threadId}`);
+      }
+
+      let rawRecord: unknown = undefined;
+      let matchedEnvPrefix: string | null = null;
+
+      for (const key of candidateKeys) {
+        const val = await readSingleKey(key);
+        if (val !== undefined) {
+          rawRecord = val;
+          matchedEnvPrefix = key.slice(0, key.length - options.threadId.length - 1);
+          break;
+        }
+      }
+
+      if (rawRecord === undefined) {
+        const allKeys = await readAllKeys();
+        const suffix = `:${options.threadId}`;
+        const matchedKey = Array.isArray(allKeys)
+          ? allKeys.find((k): k is string => typeof k === "string" && k.endsWith(suffix))
+          : undefined;
+        if (matchedKey) {
+          rawRecord = await readSingleKey(matchedKey);
+          if (rawRecord !== undefined) {
+            matchedEnvPrefix = matchedKey.slice(0, matchedKey.length - suffix.length);
+          }
+        }
+      }
+
+      if (rawRecord === undefined) return false;
+
+      const result = store.ingestCachedThreadRecord(rawRecord, options.threadId);
+      if (!result.threadId) return false;
+
+      // Also hydrate cached delegated child threads via the same handle so subagents show usage immediately.
+      if (result.childThreadIds.length > 0 && matchedEnvPrefix) {
+        for (const childId of result.childThreadIds) {
+          if (store.hasFullSnapshot(childId)) continue;
+          const childKey = `${matchedEnvPrefix}:${childId}`;
+          const childRaw = await readSingleKey(childKey);
+          if (childRaw !== undefined) {
+            store.ingestCachedThreadRecord(childRaw, childId);
+          }
+        }
+      }
+
+      return true;
+    } finally {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  } catch {
+    return false;
+  }
 }
 
 export function getRemoteTelemetryStore(): RemoteTelemetryStore {

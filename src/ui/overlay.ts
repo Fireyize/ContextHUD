@@ -19,7 +19,10 @@ import {
   type OverlayViewModel,
   type SmartCacheViewModel,
 } from "./model.js";
-import { installPassiveWebSocketObserver } from "./remoteTelemetry.js";
+import {
+  hydrateRemoteThreadFromIndexedDb,
+  installPassiveWebSocketObserver,
+} from "./remoteTelemetry.js";
 import { parseActiveThreadRoute } from "./route.js";
 import { attachSpecularRim, type SpecularHandle } from "./specular.js";
 import {
@@ -1257,6 +1260,8 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   let remoteSnapshot: ThreadSnapshot | null = null;
   let snapshot: ThreadSnapshot | null = null;
   let activeThreadId: string | null = null;
+  let activeEnvironmentId: string | null = null;
+  let activeViaEnvironmentId: string | null = null;
 
   const refreshEffectiveSnapshot = (): void => {
     snapshot = localSnapshot ?? (localSnapshotResolved ? remoteSnapshot : null);
@@ -2733,6 +2738,8 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     if (nextThreadId === activeThreadId) return;
     const prevThreadId = activeThreadId;
     activeThreadId = nextThreadId;
+    activeEnvironmentId = parsed?.environmentId ?? null;
+    activeViaEnvironmentId = parsed?.viaEnvironmentId ?? null;
     localSnapshot = null;
     localSnapshotResolved = false;
     remoteSnapshot = nextThreadId ? remoteStore.getSnapshot(nextThreadId) : null;
@@ -2774,6 +2781,16 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       beginRouteSettle();
     }
 
+    const triggerRemoteCacheHydration = (): void => {
+      if (tornDown || activeThreadId !== nextThreadId || localSnapshot !== null) return;
+      if (remoteStore.hasFullSnapshot(nextThreadId)) return;
+      void hydrateRemoteThreadFromIndexedDb(remoteStore, {
+        threadId: nextThreadId,
+        environmentId: activeEnvironmentId,
+        viaEnvironmentId: activeViaEnvironmentId,
+      });
+    };
+
     void bridge
       .subscribe(nextThreadId)
       .then((initial) => {
@@ -2785,6 +2802,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
         refreshEffectiveSnapshot();
         if (isSettingsMounted()) renderBarOnly();
         else renderAll();
+        triggerRemoteCacheHydration();
       })
       .catch(() => {
         if (tornDown || activeThreadId !== nextThreadId) return;
@@ -2795,6 +2813,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
         refreshEffectiveSnapshot();
         if (isSettingsMounted()) renderBarOnly();
         else renderAll();
+        triggerRemoteCacheHydration();
       });
   };
 

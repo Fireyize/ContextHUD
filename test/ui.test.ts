@@ -1643,4 +1643,100 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     flushRaf();
     expect(host.style.bottom).toBe("148px");
   });
+
+  it("hydrates idle linked threads from IndexedDB cache when local SQLite has no snapshot", async () => {
+    const env = setupFakeBrowserEnv("#/env-pc/thread-idle-remote");
+    cleanups.push(env.cleanup);
+
+    const g = globalThis as Record<string, unknown>;
+    const prevIdb = g["indexedDB"];
+    cleanups.push(() => {
+      if (prevIdb === undefined) delete g["indexedDB"];
+      else g["indexedDB"] = prevIdb;
+    });
+
+    const cachedPayload = JSON.stringify({
+      schemaVersion: 5,
+      environmentId: "env-pc",
+      threadId: "thread-idle-remote",
+      snapshot: {
+        snapshotSequence: 7,
+        projection: {
+          thread: {
+            id: "thread-idle-remote",
+            title: "Motion Graphics",
+            providerInstanceId: "claudeAgent",
+            activeProviderThreadId: "pt-idle",
+          },
+          providerThreads: [
+            {
+              id: "pt-idle",
+              driver: "claudeAgent",
+              appThreadId: "thread-idle-remote",
+              status: "idle",
+              contextUsage: { usedTokens: 100_000, maxTokens: 200_000 },
+            },
+          ],
+          providerTurns: [],
+          subagents: [],
+          runs: [],
+          messages: [],
+        },
+      },
+    });
+
+    const makeReq = <T,>(result: T) => {
+      const listeners = new Map<string, Array<() => void>>();
+      const req = {
+        result,
+        error: null,
+        addEventListener(type: string, cb: () => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+      };
+      queueMicrotask(() => {
+        for (const cb of listeners.get("success") ?? []) cb();
+      });
+      return req;
+    };
+
+    const fakeDb = {
+      objectStoreNames: { contains: (name: string) => name === "thread" },
+      addEventListener() {},
+      close() {},
+      transaction: () => ({
+        objectStore: () => ({
+          get: (key: string) =>
+            makeReq(key === "env-pc:thread-idle-remote" ? cachedPayload : undefined),
+        }),
+      }),
+    };
+
+    g["indexedDB"] = {
+      databases: async () => [{ name: "t3code:connection-runtime", version: 5 }],
+      open: () => makeReq(fakeDb),
+    };
+
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: async () => null,
+      unsubscribe: async () => {},
+      getSettings: async () => ({ ...DEFAULT_OVERLAY_SETTINGS, corner: "composer-top" }),
+      setSettings: async (patch) => ({ ...DEFAULT_OVERLAY_SETTINGS, ...patch }),
+      onSnapshotUpdate: () => () => {},
+    };
+
+    mountOverlay(bridge);
+    await flushMicrotasks();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host")!;
+    const shadow = host.shadowRoot!;
+    expect(host.style.display).not.toBe("none");
+    expect(shadow.querySelector("[data-lead-pct]")?.textContent).toBe("50%");
+  });
 });
