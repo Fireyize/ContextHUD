@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { isT3TokensShimAsar, readAsarPackageJson } from "./asar.js";
+import { isContextHudShimAsar, readAsarPackageJson } from "./asar.js";
 
 export interface DetectedT3Install {
   readonly resourcesDir: string;
@@ -81,7 +81,7 @@ export function detectT3Install(options: {
     const unpackedDir = path.join(resourcesDir, "app.asar.unpacked");
     const originalUnpackedDir = path.join(resourcesDir, "_app.asar.unpacked");
 
-    const isShimmed = isT3TokensShimAsar(appAsarPath);
+    const isShimmed = isContextHudShimAsar(appAsarPath);
     const hasOriginalBackup = fs.existsSync(originalAsarPath);
     const metadataSource = isShimmed && hasOriginalBackup ? originalAsarPath : appAsarPath;
     const pkg = readAsarPackageJson(metadataSource);

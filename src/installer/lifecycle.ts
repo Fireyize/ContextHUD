@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { generateShimSource } from "../runtime/shim.js";
-import { T3TOKENS_VERSION } from "../shared/contract.js";
+import { CONTEXTHUD_VERSION } from "../shared/contract.js";
 import {
   resolveBackupsDir,
   resolveDisabledFlagPath,
@@ -12,7 +12,7 @@ import {
   resolveRuntimeLogPath,
 } from "../shared/paths.js";
 import { resolveClaudeProjectsDir, resolveT3SqlitePath } from "../telemetry/paths.js";
-import { buildShimAsar, sha256File } from "./asar.js";
+import { buildShimAsar, readAsarPackageJson, sha256File } from "./asar.js";
 import { detectT3Install, type DetectedT3Install } from "./detect.js";
 
 const RUNTIME_FILES = ["main.cjs", "preload.cjs", "ui.js"] as const;
@@ -181,7 +181,7 @@ function requireInstall(options: LifecycleOptions): DetectedT3Install {
   return detected;
 }
 
-export function installT3Tokens(options: LifecycleOptions = {}): InstallResult {
+export function installContextHud(options: LifecycleOptions = {}): InstallResult {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const install = requireInstall(options);
@@ -191,12 +191,18 @@ export function installT3Tokens(options: LifecycleOptions = {}): InstallResult {
   stageRuntimeFiles(runtimeSourceDir, runtimeDir);
 
   const shimSource = generateShimSource();
-  const tempAsar = path.join(install.resourcesDir, "app.asar.t3tokens-new");
+  const tempAsar = path.join(install.resourcesDir, "app.asar.contexthud-new");
   const priorReceipt = readReceipt(env);
   let shimSwapped = false;
   let createdUnpackedLink = priorReceipt?.createdUnpackedLink ?? false;
 
-  if (install.isShimmed && install.hasOriginalBackup) {
+  const isPriorIndexShim =
+    !install.isShimmed &&
+    install.hasOriginalBackup &&
+    readAsarPackageJson(install.appAsarPath)?.["main"] === "index.js" &&
+    readAsarPackageJson(install.originalAsarPath)?.["main"] !== "index.js";
+
+  if ((install.isShimmed || isPriorIndexShim) && install.hasOriginalBackup) {
     // Already shimmed: check if shim content needs refresh; avoid touching app.asar if identical.
     buildShimAsar(install.originalAsarPath, tempAsar, shimSource);
     const nextHash = sha256File(tempAsar);
@@ -243,7 +249,7 @@ export function installT3Tokens(options: LifecycleOptions = {}): InstallResult {
       if (isLockError(error)) {
         throw new InstallError(
           "APP_LOCKED",
-          "T3 Code is currently running and locking app.asar. Close T3 Code completely, then re-run `t3tokens install`.",
+          "T3 Code is currently running and locking app.asar. Close T3 Code completely, then re-run `contexthud install`.",
         );
       }
       throw error;
@@ -273,7 +279,7 @@ export function installT3Tokens(options: LifecycleOptions = {}): InstallResult {
   }
 
   const receipt: InstallReceipt = {
-    version: T3TOKENS_VERSION,
+    version: CONTEXTHUD_VERSION,
     installedAt: new Date().toISOString(),
     resourcesDir: install.resourcesDir,
     t3Version: install.t3Version,
@@ -296,18 +302,18 @@ export function installT3Tokens(options: LifecycleOptions = {}): InstallResult {
   };
 }
 
-export function disableT3Tokens(env: NodeJS.ProcessEnv = process.env): string {
+export function disableContextHud(env: NodeJS.ProcessEnv = process.env): string {
   const flagPath = resolveDisabledFlagPath(env);
   fs.mkdirSync(path.dirname(flagPath), { recursive: true });
   fs.writeFileSync(flagPath, `${new Date().toISOString()}\n`, "utf8");
   return flagPath;
 }
 
-export function enableT3Tokens(env: NodeJS.ProcessEnv = process.env): void {
+export function enableContextHud(env: NodeJS.ProcessEnv = process.env): void {
   fs.rmSync(resolveDisabledFlagPath(env), { force: true });
 }
 
-export function rollbackT3Tokens(options: LifecycleOptions = {}): { readonly resourcesDir: string } {
+export function rollbackContextHud(options: LifecycleOptions = {}): { readonly resourcesDir: string } {
   const env = options.env ?? process.env;
   const receipt = readReceipt(env);
   const effectiveAppDir = options.appDir ?? receipt?.resourcesDir;
@@ -321,7 +327,7 @@ export function rollbackT3Tokens(options: LifecycleOptions = {}): { readonly res
       );
     }
 
-    const tempOldShim = path.join(install.resourcesDir, "app.asar.t3tokens-old");
+    const tempOldShim = path.join(install.resourcesDir, "app.asar.contexthud-old");
     try {
       fs.renameSync(install.appAsarPath, tempOldShim);
     } catch (error) {
@@ -357,9 +363,9 @@ export function rollbackT3Tokens(options: LifecycleOptions = {}): { readonly res
   return { resourcesDir: install.resourcesDir };
 }
 
-export function uninstallT3Tokens(options: LifecycleOptions = {}): { readonly resourcesDir: string } {
+export function uninstallContextHud(options: LifecycleOptions = {}): { readonly resourcesDir: string } {
   const env = options.env ?? process.env;
-  const result = rollbackT3Tokens(options);
+  const result = rollbackContextHud(options);
   fs.rmSync(resolveRuntimeDir(env), { recursive: true, force: true });
   fs.rmSync(resolveDisabledFlagPath(env), { force: true });
   return result;
@@ -457,28 +463,28 @@ export async function runDoctor(options: LifecycleOptions = {}): Promise<DoctorR
       name: "shim_status",
       status: "warn",
       detail: "Shim installed but currently disabled via safe-mode flag",
-      hint: "Run `t3tokens enable` to re-enable.",
+      hint: "Run `contexthud enable` to re-enable.",
     });
   } else if (status.state === "overwritten_by_t3_update") {
     checks.push({
       name: "shim_status",
       status: "warn",
       detail: "T3 Code updated and replaced app.asar",
-      hint: "Close T3 Code and run `t3tokens install` to re-apply the shim.",
+      hint: "Close T3 Code and run `contexthud install` to re-apply the shim.",
     });
   } else if (status.state === "corrupted") {
     checks.push({
       name: "shim_status",
       status: "fail",
       detail: "Shim app.asar found without _app.asar backup",
-      hint: "Reinstall T3 Code or restore from ~/.t3tokens/backups.",
+      hint: "Reinstall T3 Code or restore from ~/.contexthud/backups.",
     });
   } else {
     checks.push({
       name: "shim_status",
       status: "warn",
       detail: "Not installed into T3 Code yet",
-      hint: "Close T3 Code and run `t3tokens install`.",
+      hint: "Close T3 Code and run `contexthud install`.",
     });
   }
 

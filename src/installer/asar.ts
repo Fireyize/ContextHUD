@@ -113,9 +113,9 @@ export function readAsarPackageJson(asarPath: string): Record<string, unknown> |
   }
 }
 
-export function isT3TokensShimAsar(asarPath: string): boolean {
+export function isContextHudShimAsar(asarPath: string): boolean {
   const pkg = readAsarPackageJson(asarPath);
-  return pkg !== null && pkg["main"] === "index.js" && pkg["t3tokensShim"] === true;
+  return pkg !== null && pkg["main"] === "index.js" && pkg["contexthudShim"] === true;
 }
 
 /**
@@ -171,7 +171,7 @@ export function buildShimAsar(
   const shimPkg: Record<string, unknown> = {
     ...originalPkg,
     main: "index.js",
-    t3tokensShim: true,
+    contexthudShim: true,
   };
 
   const files = new Map<string, Buffer>([

@@ -4,24 +4,24 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  disableT3Tokens,
-  enableT3Tokens,
+  disableContextHud,
+  enableContextHud,
   getInstallStatus,
-  installT3Tokens,
-  isT3TokensShimAsar,
+  installContextHud,
+  isContextHudShimAsar,
   listAsarFiles,
   packAsar,
   readAsarFile,
   readAsarPackageJson,
-  rollbackT3Tokens,
+  rollbackContextHud,
   runDoctor,
-  uninstallT3Tokens,
+  uninstallContextHud,
 } from "../src/installer/index.js";
 
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tokens-inst-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contexthud-inst-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -67,11 +67,11 @@ function createFakeT3Install(root: string, version = "0.1.13"): {
   fs.mkdirSync(path.join(t3Home, "userdata"), { recursive: true });
   fs.writeFileSync(path.join(t3Home, "userdata", "statev2.sqlite"), "");
 
-  const tokensHome = path.join(root, "t3tokens-home");
+  const hudHome = path.join(root, "contexthud-home");
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     T3_HOME: t3Home,
-    T3TOKENS_HOME: tokensHome,
+    CONTEXTHUD_HOME: hudHome,
   };
 
   return { appDir, resourcesDir, runtimeSourceDir, env };
@@ -107,19 +107,19 @@ describe("installer lifecycle", () => {
     const fake = createFakeT3Install(root, "0.1.13");
 
     // 1. Fresh install
-    const first = installT3Tokens({
+    const first = installContextHud({
       appDir: fake.appDir,
       runtimeSourceDir: fake.runtimeSourceDir,
       env: fake.env,
     });
     expect(first.action).toBe("installed");
     expect(first.shimSwapped).toBe(true);
-    expect(isT3TokensShimAsar(path.join(fake.resourcesDir, "app.asar"))).toBe(true);
+    expect(isContextHudShimAsar(path.join(fake.resourcesDir, "app.asar"))).toBe(true);
     expect(fs.existsSync(path.join(fake.resourcesDir, "_app.asar"))).toBe(true);
     expect(fs.existsSync(path.join(fake.resourcesDir, "_app.asar.unpacked"))).toBe(true);
 
     // 2. Idempotent re-install does not swap identical shim
-    const second = installT3Tokens({
+    const second = installContextHud({
       appDir: fake.appDir,
       runtimeSourceDir: fake.runtimeSourceDir,
       env: fake.env,
@@ -133,9 +133,9 @@ describe("installer lifecycle", () => {
     expect(doctor.ok).toBe(true);
 
     // 4. Disable / enable toggles safe-mode flag without removing shim
-    disableT3Tokens(fake.env);
+    disableContextHud(fake.env);
     expect(getInstallStatus({ appDir: fake.appDir, env: fake.env }).state).toBe("disabled");
-    enableT3Tokens(fake.env);
+    enableContextHud(fake.env);
     expect(getInstallStatus({ appDir: fake.appDir, env: fake.env }).state).toBe("installed");
 
     // 5. Simulate T3 Code auto-update overwriting app.asar with stock 0.1.14
@@ -156,7 +156,7 @@ describe("installer lifecycle", () => {
     );
 
     // Re-install picks up 0.1.14 cleanly
-    const reapplied = installT3Tokens({
+    const reapplied = installContextHud({
       appDir: fake.appDir,
       runtimeSourceDir: fake.runtimeSourceDir,
       env: fake.env,
@@ -165,22 +165,48 @@ describe("installer lifecycle", () => {
     expect(reapplied.t3Version).toBe("0.1.14");
 
     // 6. Rollback restores stock 0.1.14 app.asar
-    rollbackT3Tokens({ appDir: fake.appDir, env: fake.env });
-    expect(isT3TokensShimAsar(path.join(fake.resourcesDir, "app.asar"))).toBe(false);
+    rollbackContextHud({ appDir: fake.appDir, env: fake.env });
+    expect(isContextHudShimAsar(path.join(fake.resourcesDir, "app.asar"))).toBe(false);
     expect(readAsarPackageJson(path.join(fake.resourcesDir, "app.asar"))?.["version"]).toBe("0.1.14");
     expect(fs.existsSync(path.join(fake.resourcesDir, "_app.asar"))).toBe(false);
     expect(fs.existsSync(path.join(fake.resourcesDir, "_app.asar.unpacked"))).toBe(false);
     expect(fs.existsSync(path.join(fake.resourcesDir, "app.asar.unpacked", "native.node"))).toBe(true);
 
     // 7. Reinstall then full uninstall removes runtime files too
-    installT3Tokens({
+    installContextHud({
       appDir: fake.appDir,
       runtimeSourceDir: fake.runtimeSourceDir,
       env: fake.env,
     });
-    uninstallT3Tokens({ appDir: fake.appDir, env: fake.env });
+    uninstallContextHud({ appDir: fake.appDir, env: fake.env });
     const afterUninstall = getInstallStatus({ appDir: fake.appDir, env: fake.env });
     expect(afterUninstall.state).toBe("not_installed");
     expect(afterUninstall.runtimeReady).toBe(false);
+  });
+
+  it("replaces a prior index.js shim without clobbering the stock _app.asar backup", () => {
+    const root = makeTempDir();
+    const fake = createFakeT3Install(root, "0.1.13");
+    const appAsar = path.join(fake.resourcesDir, "app.asar");
+    const backupAsar = path.join(fake.resourcesDir, "_app.asar");
+
+    // Simulate a legacy index.js shim sitting in app.asar with stock T3 Code in _app.asar.
+    fs.renameSync(appAsar, backupAsar);
+    packAsar(
+      new Map([
+        ["package.json", Buffer.from(JSON.stringify({ name: "t3code", version: "0.1.13", main: "index.js", legacyShim: true }), "utf8")],
+        ["index.js", Buffer.from("require('./_app.asar');\n", "utf8")],
+      ]),
+      appAsar,
+    );
+
+    const res = installContextHud({
+      appDir: fake.appDir,
+      runtimeSourceDir: fake.runtimeSourceDir,
+      env: fake.env,
+    });
+    expect(res.shimSwapped).toBe(true);
+    expect(isContextHudShimAsar(appAsar)).toBe(true);
+    expect(readAsarPackageJson(backupAsar)?.["main"]).toBe("apps/desktop/dist-electron/boot.cjs");
   });
 });

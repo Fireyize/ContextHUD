@@ -17,7 +17,7 @@ import { IPC_CHANNELS } from "../src/shared/contract.js";
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tokens-rt-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contexthud-rt-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -32,8 +32,8 @@ describe("protocolHook", () => {
   it("injects ui.js script once before </body> without duplicating", () => {
     const html = "<html><body><div id='root'></div></body></html>";
     const once = injectUiScriptIntoHtml(html, "t3code");
-    expect(once).toContain('<script defer src="t3code://app/__t3tokens/ui.js"></script>');
-    expect(once.indexOf("__t3tokens/ui.js")).toBeLessThan(once.indexOf("</body>"));
+    expect(once).toContain('<script defer src="t3code://app/__contexthud/ui.js"></script>');
+    expect(once.indexOf("__contexthud/ui.js")).toBeLessThan(once.indexOf("</body>"));
 
     const twice = injectUiScriptIntoHtml(once, "t3code");
     expect(twice).toBe(once);
@@ -66,13 +66,13 @@ describe("protocolHook", () => {
     });
 
     expect(registeredHandler).not.toBeNull();
-    const uiRes = await registeredHandler!(new Request("t3code://app/__t3tokens/ui.js"));
+    const uiRes = await registeredHandler!(new Request("t3code://app/__contexthud/ui.js"));
     expect(uiRes.status).toBe(200);
     expect(await uiRes.text()).toBe("window.__testUi = 42;");
 
     const htmlRes = await registeredHandler!(new Request("t3code://app/index.html"));
     expect(htmlRes.headers.get("content-length")).toBeNull();
-    expect(await htmlRes.text()).toContain("t3code://app/__t3tokens/ui.js");
+    expect(await htmlRes.text()).toContain("t3code://app/__contexthud/ui.js");
 
     const jsRes = await registeredHandler!(new Request("t3code://app/assets/main.js"));
     expect(await jsRes.text()).toBe("console.log('asset');");
@@ -142,7 +142,7 @@ describe("SettingsStore and shim", () => {
 
   it("generates a fail-open shim that always requires _app.asar", () => {
     const source = generateShimSource();
-    expect(source).toContain("T3TOKENS_DISABLE");
+    expect(source).toContain("CONTEXTHUD_DISABLE");
     expect(source).toContain("runtime.log");
     expect(source).toContain("require(path.join(process.resourcesPath, '_app.asar'))");
   });

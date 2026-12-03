@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import {
-  disableT3Tokens,
-  enableT3Tokens,
+  disableContextHud,
+  enableContextHud,
   getInstallStatus,
   InstallError,
-  installT3Tokens,
-  rollbackT3Tokens,
+  installContextHud,
+  rollbackContextHud,
   runDoctor,
-  uninstallT3Tokens,
+  uninstallContextHud,
 } from "../installer/index.js";
 import {
   formatRatio,
@@ -59,18 +59,18 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 }
 
 function printHelp(): void {
-  console.log(`T3Tokens — Live context occupancy and cumulative token usage for T3 Code
+  console.log(`ContextHUD — Live context occupancy and cumulative token usage for T3 Code
 
 Usage:
-  t3tokens inspect [--subagents] [--thread <id>] [--limit <n>] [--json]
-  t3tokens install [--app-dir <path>] [--json]
-  t3tokens update [--app-dir <path>] [--json]
-  t3tokens status [--app-dir <path>] [--json]
-  t3tokens doctor [--app-dir <path>] [--json]
-  t3tokens disable
-  t3tokens enable
-  t3tokens rollback [--app-dir <path>]
-  t3tokens uninstall [--app-dir <path>]`);
+  contexthud inspect [--subagents] [--thread <id>] [--limit <n>] [--json]
+  contexthud install [--app-dir <path>] [--json]
+  contexthud update [--app-dir <path>] [--json]
+  contexthud status [--app-dir <path>] [--json]
+  contexthud doctor [--app-dir <path>] [--json]
+  contexthud disable
+  contexthud enable
+  contexthud rollback [--app-dir <path>]
+  contexthud uninstall [--app-dir <path>]`);
 }
 
 function runInspect(args: readonly string[], asJson: boolean): void {
@@ -123,7 +123,7 @@ async function main(): Promise<void> {
 
   try {
     if (command === "install" || command === "update") {
-      const result = installT3Tokens({
+      const result = installContextHud({
         ...lifecycleOpts,
         preserveDisabled: command === "update",
       });
@@ -131,7 +131,7 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(result, null, 2));
       } else {
         console.log(
-          `T3Tokens ${result.action} for T3 Code ${result.t3Version ?? "unknown"} (${result.resourcesDir}).`,
+          `ContextHUD ${result.action} for T3 Code ${result.t3Version ?? "unknown"} (${result.resourcesDir}).`,
         );
         console.log(`Runtime staged at ${result.runtimeDir}. Restart T3 Code to load the overlay.`);
       }
@@ -145,7 +145,7 @@ async function main(): Promise<void> {
       } else {
         console.log(`State:       ${status.state}`);
         console.log(`T3 Code:     ${status.t3Version ?? "not detected"} (${status.resourcesDir ?? "—"})`);
-        console.log(`T3Tokens:    ${status.installedVersion ?? "not installed"}`);
+        console.log(`ContextHUD:  ${status.installedVersion ?? "not installed"}`);
         console.log(`Shim:        ${status.shimInstalled ? "active" : "not installed"} | Backup: ${status.backupPresent ? "present" : "absent"}`);
         console.log(`Runtime:     ${status.runtimeReady ? "ready" : "missing"} | Safe-mode disabled: ${status.disabled ? "yes" : "no"}`);
         console.log(`SQLite DB:   ${status.sqliteExists ? "found" : "missing"}`);
@@ -169,26 +169,26 @@ async function main(): Promise<void> {
     }
 
     if (command === "disable") {
-      const flagPath = disableT3Tokens();
-      console.log(`T3Tokens disabled (safe-mode flag created at ${flagPath}). Restart T3 Code to apply.`);
+      const flagPath = disableContextHud();
+      console.log(`ContextHUD disabled (safe-mode flag created at ${flagPath}). Restart T3 Code to apply.`);
       return;
     }
 
     if (command === "enable") {
-      enableT3Tokens();
-      console.log("T3Tokens re-enabled. Restart T3 Code to apply.");
+      enableContextHud();
+      console.log("ContextHUD re-enabled. Restart T3 Code to apply.");
       return;
     }
 
     if (command === "rollback") {
-      const res = rollbackT3Tokens(lifecycleOpts);
+      const res = rollbackContextHud(lifecycleOpts);
       console.log(`Restored stock app.asar in ${res.resourcesDir}.`);
       return;
     }
 
     if (command === "uninstall") {
-      const res = uninstallT3Tokens(lifecycleOpts);
-      console.log(`Uninstalled T3Tokens and restored stock app.asar in ${res.resourcesDir}.`);
+      const res = uninstallContextHud(lifecycleOpts);
+      console.log(`Uninstalled ContextHUD and restored stock app.asar in ${res.resourcesDir}.`);
       return;
     }
 

@@ -35,7 +35,7 @@ export function resolveCodexConfigPath(env: NodeJS.ProcessEnv = process.env): st
 /** Discovers Antigravity `brain/` directories under T3 userdata (plus optional env override). */
 export function resolveAntigravityBrainDirs(env: NodeJS.ProcessEnv = process.env): readonly string[] {
   const dirs: string[] = [];
-  const explicit = env["T3TOKENS_ANTIGRAVITY_BRAIN_DIR"]?.trim();
+  const explicit = env["CONTEXTHUD_ANTIGRAVITY_BRAIN_DIR"]?.trim();
   if (explicit && fs.existsSync(explicit)) {
     dirs.push(explicit);
   }

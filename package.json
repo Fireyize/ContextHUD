@@ -1,5 +1,5 @@
 {
-  "name": "t3tokens",
+  "name": "contexthud",
   "version": "0.1.0",
   "description": "Live, accurate context occupancy and cumulative token usage for T3 Code agents and subagents.",
   "type": "module",
@@ -11,7 +11,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "t3tokens": "./dist/cli/index.js"
+    "contexthud": "./dist/cli/index.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/build-runtime.mjs",
@@ -20,7 +20,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "inspect": "tsx src/cli/index.ts inspect",
-    "t3tokens": "tsx src/cli/index.ts",
+    "contexthud": "tsx src/cli/index.ts",
     "check": "pnpm typecheck && pnpm test"
   },
   "devDependencies": {

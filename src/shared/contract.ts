@@ -1,19 +1,19 @@
 import type { ThreadSnapshot } from "../telemetry/types.js";
 
-export const T3TOKENS_VERSION = "0.1.0";
+export const CONTEXTHUD_VERSION = "0.1.0";
 
 export const VIRTUAL_ROUTES = {
-  uiScript: "/__t3tokens/ui.js",
+  uiScript: "/__contexthud/ui.js",
 } as const;
 
 export const IPC_CHANNELS = {
-  getSnapshot: "t3tokens:get-snapshot",
-  listRecent: "t3tokens:list-recent",
-  subscribe: "t3tokens:subscribe",
-  unsubscribe: "t3tokens:unsubscribe",
-  getSettings: "t3tokens:get-settings",
-  setSettings: "t3tokens:set-settings",
-  snapshotUpdate: "t3tokens:snapshot-update",
+  getSnapshot: "contexthud:get-snapshot",
+  listRecent: "contexthud:list-recent",
+  subscribe: "contexthud:subscribe",
+  unsubscribe: "contexthud:unsubscribe",
+  getSettings: "contexthud:get-settings",
+  setSettings: "contexthud:set-settings",
+  snapshotUpdate: "contexthud:snapshot-update",
 } as const;
 
 export const ALLOWED_INVOKE_CHANNELS = new Set<string>([
@@ -77,7 +77,7 @@ export interface SnapshotUpdateEvent {
   readonly snapshot: ThreadSnapshot | null;
 }
 
-export interface T3TokensBridge {
+export interface ContextHudBridge {
   readonly version: string;
   getSnapshot(threadId: string): Promise<ThreadSnapshot | null>;
   listRecent(limit?: number): Promise<readonly ThreadSnapshot[]>;

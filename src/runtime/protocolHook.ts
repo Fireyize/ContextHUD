@@ -39,7 +39,7 @@ export function serveUiScript(uiScriptPath: string): Response {
       },
     });
   } catch {
-    return new Response("/* T3Tokens UI script not found */", {
+    return new Response("/* ContextHUD UI script not found */", {
       status: 404,
       headers: { "content-type": "text/javascript; charset=utf-8" },
     });

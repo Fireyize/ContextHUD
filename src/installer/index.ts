@@ -1,6 +1,6 @@
 export {
   buildShimAsar,
-  isT3TokensShimAsar,
+  isContextHudShimAsar,
   listAsarFiles,
   packAsar,
   readAsarFile,
@@ -9,15 +9,15 @@ export {
 } from "./asar.js";
 export { detectT3Install, type DetectedT3Install } from "./detect.js";
 export {
-  disableT3Tokens,
-  enableT3Tokens,
+  disableContextHud,
+  enableContextHud,
   getInstallStatus,
   InstallError,
-  installT3Tokens,
+  installContextHud,
   resolveBundledRuntimeSourceDir,
-  rollbackT3Tokens,
+  rollbackContextHud,
   runDoctor,
-  uninstallT3Tokens,
+  uninstallContextHud,
   type DoctorCheck,
   type DoctorReport,
   type InstallErrorCode,

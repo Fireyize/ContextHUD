@@ -10,7 +10,7 @@ import { TelemetryMonitor } from "../src/telemetry/index.js";
 const tempDirs: string[] = [];
 
 function createFixtureDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tokens-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contexthud-test-"));
   tempDirs.push(dir);
   return dir;
 }

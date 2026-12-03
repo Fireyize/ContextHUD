@@ -1,11 +1,11 @@
 import {
   ALLOWED_EVENT_CHANNELS,
   ALLOWED_INVOKE_CHANNELS,
+  CONTEXTHUD_VERSION,
   IPC_CHANNELS,
-  T3TOKENS_VERSION,
+  type ContextHudBridge,
   type OverlaySettings,
   type SnapshotUpdateEvent,
-  type T3TokensBridge,
 } from "../shared/contract.js";
 import type { ThreadSnapshot } from "../telemetry/types.js";
 
@@ -30,16 +30,16 @@ export function shouldExposeBridge(
   );
 }
 
-export function createPreloadBridge(ipc: IpcRendererLike): T3TokensBridge {
+export function createPreloadBridge(ipc: IpcRendererLike): ContextHudBridge {
   const invokeSafe = <T>(channel: string, payload?: unknown): Promise<T> => {
     if (!ALLOWED_INVOKE_CHANNELS.has(channel)) {
-      return Promise.reject(new Error(`t3tokens: channel ${channel} is not allowed`));
+      return Promise.reject(new Error(`contexthud: channel ${channel} is not allowed`));
     }
     return ipc.invoke(channel, payload) as Promise<T>;
   };
 
   return Object.freeze({
-    version: T3TOKENS_VERSION,
+    version: CONTEXTHUD_VERSION,
     getSnapshot: (threadId: string) =>
       invokeSafe<ThreadSnapshot | null>(IPC_CHANNELS.getSnapshot, threadId),
     listRecent: (limit?: number) =>
@@ -52,10 +52,10 @@ export function createPreloadBridge(ipc: IpcRendererLike): T3TokensBridge {
       invokeSafe<OverlaySettings>(IPC_CHANNELS.setSettings, patch),
     onSnapshotUpdate: (callback: (event: SnapshotUpdateEvent) => void): (() => void) => {
       if (!ALLOWED_EVENT_CHANNELS.has(IPC_CHANNELS.snapshotUpdate)) {
-        throw new Error("t3tokens: snapshotUpdate channel is not allowed");
+        throw new Error("contexthud: snapshotUpdate channel is not allowed");
       }
       if (typeof callback !== "function") {
-        throw new Error("t3tokens: callback must be a function");
+        throw new Error("contexthud: callback must be a function");
       }
       const listener = (_event: unknown, payload: unknown): void => {
         try {
@@ -90,7 +90,7 @@ function bootPreload(): void {
   if (!electron.contextBridge || !electron.ipcRenderer) return;
 
   electron.contextBridge.exposeInMainWorld(
-    "__t3tokens",
+    "__contexthud",
     createPreloadBridge(electron.ipcRenderer),
   );
 }

@@ -4,7 +4,7 @@ import {
   type OverlayCorner,
   type OverlaySettings,
   type SmartCacheStyle,
-  type T3TokensBridge,
+  type ContextHudBridge,
 } from "../shared/contract.js";
 import type { ThreadSnapshot } from "../telemetry/types.js";
 import { LUCIDE_ICONS, renderContextRing, renderProviderIcon } from "./icons.js";
@@ -20,12 +20,12 @@ import { OVERLAY_CSS } from "./styles.js";
 
 declare global {
   interface Window {
-    __t3tokens?: T3TokensBridge;
-    __t3tokensMounted?: boolean;
+    __contexthud?: ContextHudBridge;
+    __contexthudMounted?: boolean;
   }
 }
 
-const GITHUB_URL = "https://github.com/Fireyize/T3Tokens";
+const GITHUB_URL = "https://github.com/Fireyize/ContextHUD";
 const COMPOSER_SELECTOR =
   '[data-chat-composer-main-surface="true"], [data-slot="composer-host"], [data-chat-composer-form]';
 const COMPOSER_EDITOR_SELECTOR =
@@ -263,7 +263,7 @@ function renderSettingsPopover(settings: OverlaySettings): string {
   ];
 
   return `
-    <div class="popover" role="dialog" aria-label="T3Tokens settings">
+    <div class="popover" role="dialog" aria-label="ContextHUD settings">
       <div class="pop-header">
         <div class="pop-title">Bar Settings</div>
         <button class="icon-btn" type="button" data-action="close-popover" title="Close">${LUCIDE_ICONS.close}</button>
@@ -375,7 +375,7 @@ function renderSettingsPopover(settings: OverlaySettings): string {
 
         <a class="github-btn" href="${GITHUB_URL}" target="_blank" rel="noreferrer">
           ${LUCIDE_ICONS.star}
-          <span>Star T3Tokens on GitHub</span>
+          <span>Star ContextHUD on GitHub</span>
         </a>
       </div>
     </div>
@@ -396,7 +396,7 @@ function renderDetailsPopover(
       : "";
 
   return `
-    <div class="popover" role="dialog" aria-label="T3Tokens thread details">
+    <div class="popover" role="dialog" aria-label="ContextHUD thread details">
       <div class="pop-header">
         ${vm.provider ? renderProviderIcon(vm.provider, 14) : LUCIDE_ICONS.layers}
         <div class="pop-title" title="${escapeHtml(vm.title)}">${escapeHtml(vm.parent?.model && vm.parent.model !== "unknown model" ? vm.parent.model : vm.title)}</div>
@@ -487,7 +487,7 @@ function renderComposerBarHtml(
         <div class="bar-scrim"></div>
         <div class="bar-group">
           <div class="ctx-row" style="justify-content:flex-end;">
-            <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="T3Tokens settings">${LUCIDE_ICONS.settings}</button>
+            <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="ContextHUD settings">${LUCIDE_ICONS.settings}</button>
           </div>
         </div>
       </div>
@@ -537,7 +537,7 @@ function renderComposerBarHtml(
                 ? `<button class="action-chip" type="button" data-action="compact" title="Insert /compact into composer">${LUCIDE_ICONS.minimize}<span>Compact</span></button>`
                 : ""
             }
-            <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="T3Tokens settings">${LUCIDE_ICONS.settings}</button>
+            <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="ContextHUD settings">${LUCIDE_ICONS.settings}</button>
           </div>
         </div>
 
@@ -573,9 +573,9 @@ function renderCornerPillHtml(
   if (!vm.hasThread) {
     return `
       ${noticeHtml}
-      <button class="corner-pill" type="button" data-action="toggle-settings" title="T3Tokens settings">
+      <button class="corner-pill" type="button" data-action="toggle-settings" title="ContextHUD settings">
         ${LUCIDE_ICONS.layers}
-        <span class="muted">T3Tokens</span>
+        <span class="muted">ContextHUD</span>
       </button>
     `;
   }
@@ -605,7 +605,7 @@ function renderCornerPillHtml(
         ${cacheHtml}
         ${subHtml}
       </button>
-      <button class="icon-btn" style="background:color-mix(in srgb, var(--card, #18181b) 92%, transparent);border:1px solid var(--border, rgba(255,255,255,0.12));border-radius:999px;width:28px;height:28px;" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="T3Tokens settings">
+      <button class="icon-btn" style="background:color-mix(in srgb, var(--card, #18181b) 92%, transparent);border:1px solid var(--border, rgba(255,255,255,0.12));border-radius:999px;width:28px;height:28px;" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="ContextHUD settings">
         ${LUCIDE_ICONS.settings}
       </button>
     </div>
@@ -645,12 +645,12 @@ function tryInsertCompactIntoComposer(): { readonly ok: boolean; readonly messag
   };
 }
 
-function mountOverlay(bridge: T3TokensBridge): void {
-  if (window.__t3tokensMounted) return;
-  window.__t3tokensMounted = true;
+function mountOverlay(bridge: ContextHudBridge): void {
+  if (window.__contexthudMounted) return;
+  window.__contexthudMounted = true;
 
   const host = document.createElement("div");
-  host.id = "t3tokens-overlay-host";
+  host.id = "contexthud-overlay-host";
   const shadow = host.attachShadow({ mode: "open" });
 
   const styleEl = document.createElement("style");
@@ -1099,7 +1099,7 @@ function mountOverlay(bridge: T3TokensBridge): void {
 
 function init(): void {
   if (typeof window === "undefined") return;
-  const bridge = window.__t3tokens;
+  const bridge = window.__contexthud;
   if (!bridge) return;
 
   if (document.readyState === "loading") {

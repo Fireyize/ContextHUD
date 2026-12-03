@@ -27,7 +27,7 @@ import { buildOverlayViewModel, buildSmartCacheViewModel } from "../src/ui/model
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3tokens-v2-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contexthud-v2-"));
   tempDirs.push(dir);
   return dir;
 }
