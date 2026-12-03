@@ -216,7 +216,7 @@ export function buildSmartCacheViewModel(
           badgeLabel,
           explainTitle: "Prompt cache warming",
           explainDetail: `Cached for ${remainingText} · next turn reuses`,
-          pillTitle: `Prompt cache warming · valid for ${remainingText} (${badgeLabel})`,
+          pillTitle: `Prompt cache warming (${badgeLabel}) · Click for breakdown`,
         };
       }
 
@@ -236,7 +236,7 @@ export function buildSmartCacheViewModel(
           state === "cooling"
             ? `Send within ${remainingText} to stay warm`
             : `${hitPct} reused · ${statusLabel}`,
-        pillTitle: `Prompt cache ${state === "cooling" ? "expiring soon" : "active"}: ${hitPct} hit · ${statusLabel} (${badgeLabel})`,
+        pillTitle: `Prompt cache ${state === "cooling" ? "expiring soon" : "active"}: ${hitPct} hit (${badgeLabel}) · Click for breakdown`,
       };
     }
 
@@ -251,7 +251,7 @@ export function buildSmartCacheViewModel(
       badgeLabel,
       explainTitle: "Prompt cache expired",
       explainDetail: `Idle ${idleText} · next turn rebuilds`,
-      pillTitle: `Prompt cache expired after ${idleText} idle (last turn ${hitPct}, ${badgeLabel})`,
+      pillTitle: `Prompt cache expired (last turn ${hitPct}, ${badgeLabel}) · Click for breakdown`,
     };
   }
 
@@ -267,7 +267,7 @@ export function buildSmartCacheViewModel(
       badgeLabel: "Live",
       explainTitle: "Prompt cache warming",
       explainDetail: "No cached reads yet · next turn reuses",
-      pillTitle: "Prompt cache warming · no cached reads yet",
+      pillTitle: "Prompt cache warming · Click for breakdown",
     };
   }
 
@@ -284,7 +284,7 @@ export function buildSmartCacheViewModel(
     badgeLabel: "Live",
     explainTitle: state === "warm" ? "Prompt cache active" : "Prompt cache low",
     explainDetail: `${hitPct} reused · last turn ${statusLabel}`,
-    pillTitle: `Prompt cache: ${hitPct} hit · last turn ${statusLabel}`,
+    pillTitle: `Prompt cache: ${hitPct} hit · Click for breakdown`,
   };
 }
 

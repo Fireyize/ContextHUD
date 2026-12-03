@@ -216,6 +216,19 @@ describe("buildOverlayViewModel", () => {
     expect(cold?.state).toBe("cold");
     expect(cold?.pillLabel).toBe("Cache cold");
     expect(cold?.compactTimer).toBe("");
+
+    // Tooltip text stays static across 1-second timer ticks so native Windows tooltips never flicker.
+    const warmTick2 = buildSmartCacheViewModel(
+      {
+        hitRatio: 0.94,
+        lastTurnAt: "2026-12-03T00:47:00Z",
+        ttlSeconds: 3600,
+        ttlSource: "exact_claude_1h",
+        sampleCount: 3,
+      },
+      baseTime + 1_000,
+    );
+    expect(warm?.pillTitle).toBe(warmTick2?.pillTitle);
   });
 
   it("marks empty threads without telemetry so the overlay stays hidden on start screens", () => {
@@ -999,5 +1012,102 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
 
     vi.advanceTimersByTime(270);
     expect(mark?.getAttribute("data-status")).toBe("done");
+  });
+
+  it("orders corner buttons spatially and supports Hide/Restore and confirmed Uninstall in Settings", async () => {
+    const env = setupFakeBrowserEnv("#/env-local/thread-1");
+    cleanups.push(env.cleanup);
+
+    env.fakeWindow["__contexthudReloadState"] = { popoverMode: "settings", fromHotReload: false };
+
+    let currentSettings: OverlaySettings = { ...DEFAULT_OVERLAY_SETTINGS };
+    const uninstallCalls: number[] = [];
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: async () => makeTelemetrySnapshot("thread-1"),
+      unsubscribe: async () => {},
+      getSettings: async () => currentSettings,
+      setSettings: async (patch) => {
+        currentSettings = { ...currentSettings, ...patch };
+        return currentSettings;
+      },
+      onSnapshotUpdate: () => () => {},
+      uninstall: async () => {
+        uninstallCalls.push(1);
+        return {
+          ok: true,
+          action: "deferred",
+          message: "Restarting T3 Code to finish uninstall…",
+        };
+      },
+    };
+
+    mountOverlay(bridge);
+    await flushMicrotasks();
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host");
+    const shadow = host?.shadowRoot;
+    const root = shadow?.querySelector(".root");
+    const settingsPop = shadow?.querySelector('[data-settings-popover="true"]');
+    expect(settingsPop).not.toBeNull();
+
+    // 2x2 corner grid follows spatial order: Top left, Top right, Bottom left, Bottom right.
+    const cornerButtons = settingsPop!
+      .querySelectorAll('[data-action="set-corner"]')
+      .map((btn) => btn.getAttribute("data-value"));
+    expect(cornerButtons).toEqual([
+      "composer-top",
+      "top-left",
+      "top-right",
+      "bottom-left",
+      "bottom-right",
+    ]);
+
+    // Uninstall prompts inline confirmation before calling bridge.uninstall().
+    const uninstallBtn = settingsPop!.querySelector('[data-action="prompt-uninstall"]');
+    expect(uninstallBtn).not.toBeNull();
+    root?.dispatchEvent("click", { target: uninstallBtn });
+    expect(uninstallCalls.length).toBe(0);
+    const confirmBox = shadow?.querySelector('[data-uninstall-confirm="true"]');
+    expect(confirmBox).not.toBeNull();
+
+    // Cancel returns cleanly without uninstalling.
+    const cancelBtn = shadow?.querySelector('[data-action="cancel-uninstall"]');
+    root?.dispatchEvent("click", { target: cancelBtn });
+    expect(shadow?.querySelector('[data-uninstall-confirm="true"]')).toBeNull();
+    expect(uninstallCalls.length).toBe(0);
+
+    // Hide shrinks the HUD to the unobtrusive corner restore chip and closes Settings.
+    const hideBtn = shadow?.querySelector('[data-action="hide-hud"]');
+    expect(hideBtn).not.toBeNull();
+    root?.dispatchEvent("click", { target: hideBtn });
+    await flushMicrotasks();
+    expect(currentSettings.hidden).toBe(true);
+    expect(shadow?.querySelector('[data-settings-popover="true"]')).toBeNull();
+    const restoreChip = shadow?.querySelector('[data-action="show-hud"]');
+    expect(restoreChip).not.toBeNull();
+
+    // Clicking the restore chip brings back the full bar.
+    root?.dispatchEvent("click", { target: restoreChip });
+    await flushMicrotasks();
+    expect(currentSettings.hidden).toBe(false);
+    expect(shadow?.querySelector('[data-action="show-hud"]')).toBeNull();
+    expect(shadow?.querySelector(".bar-dock")).not.toBeNull();
+
+    // Re-open Settings and confirm Uninstall.
+    const settingsTrigger = shadow?.querySelector('[data-action="toggle-settings"]');
+    root?.dispatchEvent("click", { target: settingsTrigger });
+    const promptBtn2 = shadow?.querySelector('[data-action="prompt-uninstall"]');
+    root?.dispatchEvent("click", { target: promptBtn2 });
+    const confirmBtn = shadow?.querySelector('[data-action="confirm-uninstall"]');
+    expect(confirmBtn).not.toBeNull();
+    root?.dispatchEvent("click", { target: confirmBtn });
+    await flushMicrotasks();
+    expect(uninstallCalls.length).toBe(1);
+    expect(shadow?.querySelector(".uninstall-status")?.textContent).toContain(
+      "Restarting T3 Code to finish uninstall",
+    );
   });
 });

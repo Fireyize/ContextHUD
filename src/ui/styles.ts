@@ -560,6 +560,121 @@ button, a {
   transform: scale(0.985);
 }
 
+.restore-chip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card, #18181b) 88%, transparent);
+  color: var(--muted-foreground, rgba(255, 255, 255, 0.72));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+  cursor: pointer;
+  user-select: none;
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.58;
+  backdrop-filter: blur(12px);
+  transition: opacity 150ms ease, border-color 140ms ease, color 140ms ease, background-color 140ms ease, transform 120ms ease;
+}
+
+.restore-chip:hover {
+  opacity: 1;
+  color: var(--foreground, #f4f4f5);
+  border-color: color-mix(in srgb, var(--foreground, #fff) 22%, transparent);
+  background: var(--card, #18181b);
+}
+
+.restore-chip:active {
+  transform: scale(0.96);
+}
+
+.manage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.manage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: color-mix(in srgb, var(--muted, #27272a) 72%, transparent);
+  color: var(--foreground, #f4f4f5);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.manage-btn:hover:not(:disabled) {
+  background: var(--muted, rgba(255, 255, 255, 0.12));
+  border-color: color-mix(in srgb, var(--foreground, #fff) 22%, transparent);
+}
+
+.manage-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.manage-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.manage-btn[data-tone="danger"] {
+  border-color: color-mix(in srgb, var(--destructive, #ef4444) 36%, transparent);
+  background: color-mix(in srgb, var(--destructive, #ef4444) 12%, transparent);
+  color: var(--destructive, #ef4444);
+}
+
+.manage-btn[data-tone="danger"]:hover:not(:disabled) {
+  border-color: var(--destructive, #ef4444);
+  background: color-mix(in srgb, var(--destructive, #ef4444) 22%, transparent);
+  color: var(--foreground, #f4f4f5);
+}
+
+.uninstall-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--destructive, #ef4444) 34%, transparent);
+  background: color-mix(in srgb, var(--destructive, #ef4444) 9%, var(--card, #18181b));
+}
+
+.uninstall-confirm-copy {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--foreground, #f4f4f5);
+}
+
+.uninstall-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.uninstall-status {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground, rgba(255, 255, 255, 0.72));
+}
+
+.uninstall-status[data-tone="err"] {
+  color: var(--destructive, #ef4444);
+}
+
 .ring-svg {
   flex: none;
   display: block;

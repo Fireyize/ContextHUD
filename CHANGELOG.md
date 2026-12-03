@@ -2,6 +2,12 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-03
+
+- Fix flickering Smart Cache hover tooltip on Windows by keeping tooltip text static across 1-second countdown ticks.
+- Fix Settings layout corner grid order so positions match screen corners (`Top left`, `Top right`, `Bottom left`, `Bottom right`).
+- Add a Manage section in Settings with **Hide HUD** (shrinks to an unobtrusive corner button to restore in one click) and **Uninstall ContextHUD** with inline confirmation that runs the clean zero-residue uninstall and restarts T3 Code.
+
 ## [0.2.1] - 2026-12-03
 
 - Keep all ContextHUD state self-contained inside `~/.t3/contexthud` instead of creating a separate `~/.contexthud` home folder (bumped shim version to 2).

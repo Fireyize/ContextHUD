@@ -6,6 +6,7 @@ import {
   type ContextHudBridge,
   type OverlaySettings,
   type SnapshotUpdateEvent,
+  type UninstallResult,
   type UpdateStatus,
 } from "../shared/contract.js";
 import type { ThreadSnapshot } from "../telemetry/types.js";
@@ -79,6 +80,7 @@ export function createPreloadBridge(ipc: IpcRendererLike): ContextHudBridge {
     checkForUpdates: () => invokeSafe<UpdateStatus>(IPC_CHANNELS.checkUpdate),
     applyUpdate: () => invokeSafe<UpdateStatus>(IPC_CHANNELS.applyUpdate),
     relaunchApp: () => invokeSafe<void>(IPC_CHANNELS.relaunchApp),
+    uninstall: () => invokeSafe<UninstallResult>(IPC_CHANNELS.uninstall),
     onUpdateStatus: (callback: (status: UpdateStatus) => void): (() => void) => {
       if (!ALLOWED_EVENT_CHANNELS.has(IPC_CHANNELS.updateStatus)) {
         throw new Error("contexthud: updateStatus channel is not allowed");

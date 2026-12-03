@@ -517,10 +517,88 @@ export function renderUpdateSection(
         </div>`;
 }
 
+export interface UninstallUiState {
+  readonly phase: "idle" | "confirm" | "working" | "done" | "error";
+  readonly message?: string | null;
+}
+
+export function renderManageSection(
+  uninstallSupported: boolean,
+  uninstallState: UninstallUiState = { phase: "idle" },
+): string {
+  let uninstallBlock = "";
+  if (uninstallSupported) {
+    if (uninstallState.phase === "confirm") {
+      uninstallBlock = `
+        <div class="settings-divider"></div>
+        <div class="uninstall-confirm" data-uninstall-confirm="true">
+          <div class="uninstall-confirm-copy">Restore stock T3 Code, delete all ContextHUD files, and restart?</div>
+          <div class="uninstall-confirm-actions">
+            <button class="manage-btn" type="button" data-action="cancel-uninstall">Cancel</button>
+            <button class="manage-btn" type="button" data-tone="danger" data-action="confirm-uninstall">${LUCIDE_ICONS.trash}<span>Uninstall &amp; restart</span></button>
+          </div>
+        </div>`;
+    } else if (uninstallState.phase === "working") {
+      uninstallBlock = `
+        <div class="settings-divider"></div>
+        <div class="manage-row">
+          <div class="toggle-meta">
+            <span class="toggle-label">Uninstalling ContextHUD…</span>
+            <span class="toggle-sub">Restoring stock T3 Code</span>
+          </div>
+          <button class="manage-btn" type="button" data-tone="danger" disabled>Working…</button>
+        </div>`;
+    } else if (uninstallState.phase === "done") {
+      const msg = uninstallState.message || "Uninstall scheduled. Restart T3 Code to finish.";
+      uninstallBlock = `
+        <div class="settings-divider"></div>
+        <div class="uninstall-status">${escapeHtml(msg)}</div>`;
+    } else if (uninstallState.phase === "error") {
+      const msg = uninstallState.message || "Uninstall failed.";
+      uninstallBlock = `
+        <div class="settings-divider"></div>
+        <div class="uninstall-confirm" data-uninstall-error="true">
+          <div class="uninstall-status" data-tone="err">${escapeHtml(msg)}</div>
+          <div class="uninstall-confirm-actions">
+            <button class="manage-btn" type="button" data-action="cancel-uninstall">Cancel</button>
+            <button class="manage-btn" type="button" data-tone="danger" data-action="confirm-uninstall">Retry</button>
+          </div>
+        </div>`;
+    } else {
+      uninstallBlock = `
+        <div class="settings-divider"></div>
+        <div class="manage-row">
+          <div class="toggle-meta">
+            <span class="toggle-label">Uninstall ContextHUD</span>
+            <span class="toggle-sub">Restore stock T3 Code and remove files</span>
+          </div>
+          <button class="manage-btn" type="button" data-tone="danger" data-action="prompt-uninstall">${LUCIDE_ICONS.trash}<span>Uninstall</span></button>
+        </div>`;
+    }
+  }
+
+  return `
+        <div class="settings-group" data-manage-section="true">
+          <div class="settings-group-title">Manage</div>
+          <div class="settings-card">
+            <div class="manage-row">
+              <div class="toggle-meta">
+                <span class="toggle-label">Hide HUD</span>
+                <span class="toggle-sub">Shrink to a tiny corner toggle</span>
+              </div>
+              <button class="manage-btn" type="button" data-action="hide-hud">${LUCIDE_ICONS.eyeOff}<span>Hide</span></button>
+            </div>
+            ${uninstallBlock}
+          </div>
+        </div>`;
+}
+
 function renderSettingsPopover(
   settings: OverlaySettings,
   updateStatus: UpdateStatus,
   updaterSupported: boolean,
+  uninstallSupported: boolean,
+  uninstallState: UninstallUiState,
   markStateOverride?: StatusMarkState,
 ): string {
   const barSizes: readonly { id: BarSize; label: string }[] = [
@@ -533,10 +611,10 @@ function renderSettingsPopover(
     { id: "bar", label: "Bar" },
   ];
   const corners: readonly { id: OverlayCorner; label: string }[] = [
-    { id: "bottom-right", label: "Bottom right" },
-    { id: "bottom-left", label: "Bottom left" },
-    { id: "top-right", label: "Top right" },
     { id: "top-left", label: "Top left" },
+    { id: "top-right", label: "Top right" },
+    { id: "bottom-left", label: "Bottom left" },
+    { id: "bottom-right", label: "Bottom right" },
   ];
   const caps: readonly { value: string; label: string }[] = [
     { value: "", label: "Auto" },
@@ -552,6 +630,7 @@ function renderSettingsPopover(
   const cacheStyleOpacity = settings.showSmartCache ? "" : ` style="opacity:0.45;"`;
   const updateJumpHtml = renderUpdateJumpCue(updateStatus, updaterSupported);
   const updateHtml = renderUpdateSection(updateStatus, updaterSupported, markStateOverride);
+  const manageHtml = renderManageSection(uninstallSupported, uninstallState);
 
   return `
     <div class="popover" data-settings-popover="true" role="dialog" aria-label="ContextHUD settings">
@@ -695,6 +774,8 @@ function renderSettingsPopover(
         </div>
 
         <div data-update-slot="bottom">${updateHtml}</div>
+
+        <div data-manage-slot="true">${manageHtml}</div>
 
         <a class="github-btn" data-github-cta="true" href="${GITHUB_URL}" target="_blank" rel="noreferrer">
           <canvas class="github-btn-canvas" aria-hidden="true"></canvas>
@@ -903,7 +984,7 @@ function renderComposerBarHtml(
 
         ${
           showCacheBar && vm.smartCache
-            ? `<div class="cache-bar-row" data-action="toggle-details" data-trigger="cache" title="${escapeHtml(vm.smartCache.pillTitle)}">
+            ? `<div class="cache-bar-row" data-action="toggle-details" data-trigger="cache" data-cache-state="${vm.smartCache.state}" title="${escapeHtml(vm.smartCache.pillTitle)}">
                  <span class="cache-bar-label num" data-cache-state="${vm.smartCache.state}" data-cache-label>${escapeHtml(vm.smartCache.pillLabel)}</span>
                  <div class="bar-track cache-track">
                    <div class="bar-fill cache-fill" data-cache-bar data-cache-state="${vm.smartCache.state}" style="width:${vm.smartCache.state === "cold" ? 100 : vm.smartCache.hitPercent}%"></div>
@@ -917,6 +998,15 @@ function renderComposerBarHtml(
         }
       </div>
     </div>
+  `;
+}
+
+function renderHiddenChipHtml(): string {
+  return `
+    <button class="restore-chip" type="button" data-action="show-hud" title="Show ContextHUD" aria-label="Show ContextHUD">
+      ${LUCIDE_ICONS.eye}
+      <span>HUD</span>
+    </button>
   `;
 }
 
@@ -1091,6 +1181,8 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   let snapshot: ThreadSnapshot | null = null;
   let activeThreadId: string | null = null;
   const updaterSupported = typeof bridge.checkForUpdates === "function";
+  const uninstallSupported = typeof bridge.uninstall === "function";
+  let uninstallState: UninstallUiState = { phase: "idle" };
   let updateStatus: UpdateStatus = {
     phase: "idle",
     currentVersion: CONTEXTHUD_VERSION,
@@ -1241,7 +1333,12 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       if (el.getAttribute("data-cache-state") !== sc.state) {
         el.setAttribute("data-cache-state", sc.state);
       }
-      if (el.classList.contains("cache-pill") || el.classList.contains("cache-footer")) {
+      if (
+        (el.classList.contains("cache-pill") ||
+          el.classList.contains("cache-footer") ||
+          el.classList.contains("cache-bar-row")) &&
+        el.title !== sc.pillTitle
+      ) {
         el.title = sc.pillTitle;
       }
     });
@@ -1369,6 +1466,21 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     }
     syncUpdateMark();
     return true;
+  };
+
+  const renderManageSectionInPlace = (): boolean => {
+    if (popoverMode !== "settings") return false;
+    const settingsPop = popoverSlot.querySelector<HTMLElement>('[data-settings-popover="true"]');
+    const manageSlot = settingsPop?.querySelector<HTMLElement>('[data-manage-slot="true"]');
+    if (!manageSlot) return false;
+    manageSlot.innerHTML = renderManageSection(uninstallSupported, uninstallState);
+    return true;
+  };
+
+  const resetUninstallPromptIfIdle = (): void => {
+    if (uninstallState.phase === "confirm" || uninstallState.phase === "error") {
+      uninstallState = { phase: "idle" };
+    }
   };
 
   const isSettingsMounted = (): boolean =>
@@ -1504,6 +1616,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   const renderSideDockOnly = (vm?: OverlayViewModel): void => {
     if (
       !settings.enabled ||
+      settings.hidden ||
       !activeThreadId ||
       !composerAnchored ||
       !sideDockRoom ||
@@ -1547,6 +1660,22 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       const waitingForInitialTelemetry =
         settings.enabled && preserveRestoredPopover && awaitingInitialSnapshot;
       hideAll(!waitingForInitialTelemetry);
+      return;
+    }
+
+    if (settings.hidden) {
+      cancelBarAnim();
+      clearInlineCoords();
+      composerAnchored = false;
+      host.setAttribute("data-corner", isComposerCorner(settings.corner) ? "bottom-right" : settings.corner);
+      host.style.display = "";
+      root.className = "root corner-shell";
+      subDockSlot.removeAttribute("data-visible");
+      subDockSlot.innerHTML = "";
+      lastSubDockDataSig = "";
+      if (!barSlot.querySelector(".restore-chip")) {
+        barSlot.innerHTML = renderHiddenChipHtml();
+      }
       return;
     }
 
@@ -1691,6 +1820,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     const vm = buildOverlayViewModel(snapshot, settings);
     if (
       !settings.enabled ||
+      settings.hidden ||
       !activeThreadId ||
       !vm.hasThread ||
       !vm.hasTelemetry ||
@@ -1724,6 +1854,8 @@ export function mountOverlay(bridge: ContextHudBridge): void {
         settings,
         updateStatus,
         updaterSupported,
+        uninstallSupported,
+        uninstallState,
         markOverride,
       );
       if (existingMark) {
@@ -1765,7 +1897,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   };
 
   const runAnchorCheck = (): void => {
-    if (!activeThreadId || !snapshot || !settings.enabled || !isComposerCorner(settings.corner)) return;
+    if (!activeThreadId || !snapshot || !settings.enabled || settings.hidden || !isComposerCorner(settings.corner)) return;
     const wasAnchored = composerAnchored;
     const hadDockRoom = sideDockRoom;
     const nowAnchored = applyAnchorPosition();
@@ -1783,7 +1915,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   };
 
   const startAnchorGlide = (durationMs = 420): void => {
-    if (!activeThreadId || !snapshot || !settings.enabled || !isComposerCorner(settings.corner)) return;
+    if (!activeThreadId || !snapshot || !settings.enabled || settings.hidden || !isComposerCorner(settings.corner)) return;
     anchorGlideUntil = Math.max(anchorGlideUntil, performance.now() + durationMs);
     if (anchorGlideRaf !== null) return;
     const tick = (now: number): void => {
@@ -1806,13 +1938,13 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       : null;
 
   const anchorInterval = window.setInterval(() => {
-    if (host.style.display !== "none" && isComposerCorner(settings.corner)) {
+    if (host.style.display !== "none" && !settings.hidden && isComposerCorner(settings.corner)) {
       runAnchorCheck();
     }
   }, 160);
 
   const tickSmartCache = (): void => {
-    if (!snapshot?.smartCache || !settings.enabled || !settings.showSmartCache || !activeThreadId) {
+    if (!snapshot?.smartCache || !settings.enabled || settings.hidden || !settings.showSmartCache || !activeThreadId) {
       return;
     }
     const sc = buildSmartCacheViewModel(snapshot.smartCache, Date.now());
@@ -1974,6 +2106,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     if (action === "toggle-settings") {
       preserveRestoredPopover = false;
       popoverMode = popoverMode === "settings" ? "none" : "settings";
+      if (popoverMode === "none") resetUninstallPromptIfIdle();
       popoverAlign = "end";
       popoverTrigger = null;
       renderAll();
@@ -1984,6 +2117,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       renderAll();
     } else if (action === "toggle-details") {
       preserveRestoredPopover = false;
+      resetUninstallPromptIfIdle();
       if (popoverMode === "details") {
         popoverMode = "none";
         popoverTrigger = null;
@@ -2015,6 +2149,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       renderAll();
     } else if (action === "close-popover") {
       preserveRestoredPopover = false;
+      resetUninstallPromptIfIdle();
       popoverMode = "none";
       popoverTrigger = null;
       renderAll();
@@ -2123,6 +2258,41 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       });
     } else if (action === "relaunch-app" && bridge.relaunchApp) {
       void bridge.relaunchApp();
+    } else if (action === "hide-hud") {
+      preserveRestoredPopover = false;
+      resetUninstallPromptIfIdle();
+      popoverMode = "none";
+      popoverTrigger = null;
+      persistSettings({ hidden: true }, true);
+    } else if (action === "show-hud") {
+      persistSettings({ hidden: false }, true);
+    } else if (action === "prompt-uninstall" && uninstallSupported) {
+      uninstallState = { phase: "confirm" };
+      if (!renderManageSectionInPlace()) renderPopoverOnly();
+      scrollSettingsToUpdates(true);
+    } else if (action === "cancel-uninstall") {
+      uninstallState = { phase: "idle" };
+      if (!renderManageSectionInPlace()) renderPopoverOnly();
+    } else if (action === "confirm-uninstall" && bridge.uninstall && uninstallState.phase !== "working") {
+      uninstallState = { phase: "working" };
+      if (!renderManageSectionInPlace()) renderPopoverOnly();
+      void bridge
+        .uninstall()
+        .then((res) => {
+          if (tornDown) return;
+          uninstallState = res.ok
+            ? { phase: "done", message: res.message }
+            : { phase: "error", message: res.message };
+          if (!renderManageSectionInPlace()) renderPopoverOnly();
+        })
+        .catch((err) => {
+          if (tornDown) return;
+          uninstallState = {
+            phase: "error",
+            message: err instanceof Error ? err.message : String(err),
+          };
+          if (!renderManageSectionInPlace()) renderPopoverOnly();
+        });
     }
   });
 
@@ -2143,6 +2313,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       const path = event.composedPath();
       if (!path.includes(host)) {
         preserveRestoredPopover = false;
+        resetUninstallPromptIfIdle();
         popoverMode = "none";
         popoverTrigger = null;
         renderAll();
@@ -2156,6 +2327,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     (event) => {
       if (event.key === "Escape" && popoverMode !== "none") {
         preserveRestoredPopover = false;
+        resetUninstallPromptIfIdle();
         popoverMode = "none";
         popoverTrigger = null;
         renderAll();

@@ -150,10 +150,13 @@ function finishAndRelaunch(skipLog) {
   if (job.relaunchExe && fs.existsSync(job.relaunchExe)) {
     setTimeout(() => {
       try {
+        const relaunchEnv = Object.assign({}, process.env);
+        delete relaunchEnv.ELECTRON_RUN_AS_NODE;
         const child = spawn(job.relaunchExe, [], {
           detached: true,
           stdio: 'ignore',
           windowsHide: false,
+          env: relaunchEnv,
         });
         child.unref();
       } catch (err) {
@@ -322,8 +325,12 @@ export function scheduleDeferredInstall(
   fs.writeFileSync(helperPath, generateDeferredHelperSource(), "utf8");
 
   if (options.spawnHelper !== false) {
+    const helperEnv = process.versions?.["electron"]
+      ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
+      : process.env;
     const child = spawn(process.execPath, [helperPath, jobPath], {
       cwd: os.tmpdir(),
+      env: helperEnv,
       detached: true,
       stdio: "ignore",
       windowsHide: true,

@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { uninstallContextHud } from "../installer/uninstall.js";
 import {
   ALLOWED_INVOKE_CHANNELS,
   CONTEXTHUD_PRELOAD_VERSION,
@@ -10,6 +11,7 @@ import {
   IPC_CHANNELS,
   type OverlaySettings,
   type SnapshotUpdateEvent,
+  type UninstallResult,
   type UpdateStatus,
 } from "../shared/contract.js";
 import { resolveRuntimeDir, resolveRuntimeLogPath, resolveSettingsPath } from "../shared/paths.js";
@@ -73,6 +75,7 @@ export interface StartMainRuntimeOptions {
   readonly checkForUpdateImpl?: typeof checkForUpdate;
   readonly downloadAndStageUpdateImpl?: typeof downloadAndStageUpdate;
   readonly reloadMainImpl?: (mainPath: string) => void;
+  readonly uninstallImpl?: typeof uninstallContextHud;
 }
 
 const HOST_MAP_SYMBOL = Symbol.for("contexthud.hostMap.v1");
@@ -160,6 +163,7 @@ export function startMainRuntime(
   const checkUpdateFn = options.checkForUpdateImpl ?? checkForUpdate;
   const stageUpdateFn = options.downloadAndStageUpdateImpl ?? downloadAndStageUpdate;
   const reloadMainFn = options.reloadMainImpl ?? reloadMainModule;
+  const uninstallFn = options.uninstallImpl ?? uninstallContextHud;
 
   const runtimeDir = resolveRuntimeDir(env);
   const uiScriptPath = path.join(runtimeDir, "ui.js");
@@ -198,6 +202,7 @@ export function startMainRuntime(
       };
   let latestManifest: ReleaseManifest | null = null;
   let updateInFlight: Promise<UpdateStatus> | null = null;
+  let uninstallInFlight = false;
 
   const trackWindow = (contents: WebContentsLike): void => {
     if (updateListeners.has(contents.id)) return;
@@ -513,6 +518,69 @@ export function startMainRuntime(
       if (typeof electron.app.relaunch === "function" && typeof electron.app.quit === "function") {
         electron.app.relaunch();
         electron.app.quit();
+      }
+    });
+
+    electron.ipcMain.handle(IPC_CHANNELS.uninstall, (event): UninstallResult => {
+      if (!isTrustedSender(event)) {
+        return { ok: false, action: "error", message: "Untrusted sender." };
+      }
+      if (uninstallInFlight) {
+        return { ok: true, action: "deferred", message: "Uninstall already in progress…" };
+      }
+      uninstallInFlight = true;
+      try {
+        const rawResourcesPath = (process as NodeJS.Process & { resourcesPath?: unknown }).resourcesPath;
+        const resourcesDir =
+          typeof rawResourcesPath === "string" && rawResourcesPath.length > 0
+            ? rawResourcesPath
+            : undefined;
+        const result = uninstallFn({
+          env,
+          ...(resourcesDir ? { appDir: resourcesDir } : {}),
+          deferIfLocked: true,
+          relaunchOnDeferred: true,
+        });
+        if (result.action === "deferred") {
+          if (typeof electron.app.quit === "function") {
+            setTimeout(() => {
+              electron.app.quit?.();
+            }, 180);
+            return {
+              ok: true,
+              action: "deferred",
+              message: result.deferredRelaunchExe
+                ? "Restarting T3 Code to finish uninstall…"
+                : "Closing T3 Code to finish uninstall…",
+            };
+          }
+          return {
+            ok: true,
+            action: "deferred",
+            message: "Uninstall staged — quit T3 Code to finish.",
+          };
+        }
+        if (typeof electron.app.relaunch === "function" && typeof electron.app.quit === "function") {
+          setTimeout(() => {
+            electron.app.relaunch?.();
+            electron.app.quit?.();
+          }, 180);
+          return {
+            ok: true,
+            action: "uninstalled",
+            message: "Uninstalled. Restarting T3 Code…",
+          };
+        }
+        return {
+          ok: true,
+          action: "uninstalled",
+          message: "ContextHUD uninstalled. Restart T3 Code to complete.",
+        };
+      } catch (err) {
+        uninstallInFlight = false;
+        const message = err instanceof Error ? err.message : String(err);
+        logRuntime("in-app uninstall failed", err);
+        return { ok: false, action: "error", message };
       }
     });
 

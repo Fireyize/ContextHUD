@@ -61,6 +61,7 @@ export function normalizeSettings(
 
   return {
     enabled: typeof raw.enabled === "boolean" ? raw.enabled : base.enabled,
+    hidden: typeof raw.hidden === "boolean" ? raw.hidden : base.hidden,
     expanded: typeof raw.expanded === "boolean" ? raw.expanded : base.expanded,
     corner,
     barSize,

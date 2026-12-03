@@ -1,8 +1,8 @@
 import type { ThreadSnapshot } from "../telemetry/types.js";
 
-export const CONTEXTHUD_VERSION = "0.2.1";
+export const CONTEXTHUD_VERSION = "0.2.2";
 export const CONTEXTHUD_SHIM_VERSION = 2;
-export const CONTEXTHUD_PRELOAD_VERSION = 1;
+export const CONTEXTHUD_PRELOAD_VERSION = 2;
 export const CONTEXTHUD_REPO = "Fireyize/ContextHUD";
 export const DEFAULT_UPDATE_MANIFEST_URL = `https://github.com/${CONTEXTHUD_REPO}/releases/latest/download/manifest.json`;
 
@@ -30,6 +30,7 @@ export const IPC_CHANNELS = {
   checkUpdate: "contexthud:check-update",
   applyUpdate: "contexthud:apply-update",
   relaunchApp: "contexthud:relaunch-app",
+  uninstall: "contexthud:uninstall",
   updateStatus: "contexthud:update-status",
 } as const;
 
@@ -44,6 +45,7 @@ export const ALLOWED_INVOKE_CHANNELS = new Set<string>([
   IPC_CHANNELS.checkUpdate,
   IPC_CHANNELS.applyUpdate,
   IPC_CHANNELS.relaunchApp,
+  IPC_CHANNELS.uninstall,
 ]);
 
 export const ALLOWED_EVENT_CHANNELS = new Set<string>([
@@ -64,6 +66,7 @@ export type SmartCacheStyle = "pill" | "bar";
 
 export interface OverlaySettings {
   readonly enabled: boolean;
+  readonly hidden: boolean;
   readonly expanded: boolean;
   readonly corner: OverlayCorner;
   readonly barSize: BarSize;
@@ -82,6 +85,7 @@ export interface OverlaySettings {
 
 export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
   enabled: true,
+  hidden: false,
   expanded: false,
   corner: "composer-top",
   barSize: "lg",
@@ -126,6 +130,12 @@ export interface UpdateStatus {
   readonly hotReloadToken?: string | null;
 }
 
+export interface UninstallResult {
+  readonly ok: boolean;
+  readonly action: "uninstalled" | "deferred" | "error";
+  readonly message: string;
+}
+
 export interface ContextHudBridge {
   readonly version: string;
   getSnapshot(threadId: string): Promise<ThreadSnapshot | null>;
@@ -139,5 +149,6 @@ export interface ContextHudBridge {
   checkForUpdates?(): Promise<UpdateStatus>;
   applyUpdate?(): Promise<UpdateStatus>;
   relaunchApp?(): Promise<void>;
+  uninstall?(): Promise<UninstallResult>;
   onUpdateStatus?(callback: (status: UpdateStatus) => void): () => void;
 }

@@ -10,7 +10,12 @@ import {
   scheduleDeferredInstall,
 } from "../src/installer/deferred.js";
 import { startMainRuntime } from "../src/runtime/main.js";
-import { IPC_CHANNELS, type UpdateStatus } from "../src/shared/contract.js";
+import {
+  CONTEXTHUD_PRELOAD_VERSION,
+  IPC_CHANNELS,
+  type UninstallResult,
+  type UpdateStatus,
+} from "../src/shared/contract.js";
 import {
   buildReleaseManifest,
   checkForUpdate,
@@ -406,7 +411,7 @@ describe("live hot-reload runtime updates", () => {
     const { manifest: preloadBump } = buildReleaseManifest({
       version: "0.2.0",
       runtimeDir: builtDir,
-      minPreloadVersion: 2,
+      minPreloadVersion: CONTEXTHUD_PRELOAD_VERSION + 1,
     });
     const mock1 = createMockElectron();
     const env = { ...process.env, CONTEXTHUD_HOME: homeDir, CONTEXTHUD_NO_UPDATE_CHECK: "1" };
@@ -576,6 +581,96 @@ describe("Windows deferred install helper", () => {
     expect(fs.readFileSync(appAsar, "utf8")).toBe("stock-bytes");
     expect(fs.existsSync(originalAsar)).toBe(false);
     expect(fs.existsSync(homeDir)).toBe(false);
+
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("handles in-app uninstall IPC for deferred and immediate flows and strips ELECTRON_RUN_AS_NODE on relaunch", async () => {
+    const tmp = makeTempDir("contexthud-ipc-uninst-");
+    const homeDir = path.join(tmp, "home");
+    const env = { ...process.env, CONTEXTHUD_HOME: homeDir, CONTEXTHUD_NO_UPDATE_CHECK: "1" };
+
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    let quitCalls = 0;
+    let relaunchCalls = 0;
+    const electron = {
+      app: {
+        isReady: () => true,
+        whenReady: () => Promise.resolve(),
+        on: () => {},
+        removeListener: () => {},
+        quit: () => {
+          quitCalls += 1;
+        },
+        relaunch: () => {
+          relaunchCalls += 1;
+        },
+      },
+      protocol: { handle: () => {} },
+      session: { defaultSession: { registerPreloadScript: () => "p1" } },
+      ipcMain: {
+        handle: (ch: string, fn: (event: unknown, ...args: unknown[]) => unknown) => {
+          handlers.set(ch, fn);
+        },
+        removeHandler: (ch: string) => {
+          handlers.delete(ch);
+        },
+      },
+    };
+    const trustedEvent = {
+      sender: { id: 1, isDestroyed: () => false, send: () => {}, once: () => {} },
+      senderFrame: { url: "t3code://app/chat" },
+    };
+
+    const teardown1 = startMainRuntime(electron, env, {
+      uninstallImpl: () => ({
+        action: "deferred",
+        resourcesDir: "C:/T3/resources",
+        deferredRelaunchExe: "C:/T3/T3 Code.exe",
+      }),
+    });
+    const deferredRes = handlers.get(IPC_CHANNELS.uninstall)!(trustedEvent) as UninstallResult;
+    expect(deferredRes.ok).toBe(true);
+    expect(deferredRes.action).toBe("deferred");
+    await new Promise((r) => setTimeout(r, 230));
+    expect(quitCalls).toBe(1);
+    expect(relaunchCalls).toBe(0);
+    teardown1();
+
+    const teardown2 = startMainRuntime(electron, env, {
+      uninstallImpl: () => ({
+        action: "uninstalled",
+        resourcesDir: "/Applications/T3.app/Contents/Resources",
+      }),
+    });
+    const immediateRes = handlers.get(IPC_CHANNELS.uninstall)!(trustedEvent) as UninstallResult;
+    expect(immediateRes.ok).toBe(true);
+    expect(immediateRes.action).toBe("uninstalled");
+    await new Promise((r) => setTimeout(r, 230));
+    expect(relaunchCalls).toBe(1);
+    expect(quitCalls).toBe(2);
+    teardown2();
+
+    const scheduled = scheduleDeferredInstall(
+      {
+        mode: "uninstall",
+        resourcesDir: tmp,
+        appAsarPath: path.join(tmp, "app.asar"),
+        originalAsarPath: path.join(tmp, "_app.asar"),
+        tempAsarPath: null,
+        unpackedDir: path.join(tmp, "app.asar.unpacked"),
+        originalUnpackedDir: path.join(tmp, "_app.asar.unpacked"),
+        preserveDisabled: false,
+        version: "0.2.2",
+        t3Version: "0.1.13",
+        t3CommitHash: null,
+        createdUnpackedLink: false,
+        relaunchExe: null,
+      },
+      { env, spawnHelper: false },
+    );
+    const helperSrc = fs.readFileSync(scheduled.helperPath, "utf8");
+    expect(helperSrc).toContain("delete relaunchEnv.ELECTRON_RUN_AS_NODE");
 
     fs.rmSync(tmp, { recursive: true, force: true });
   });
