@@ -3,8 +3,10 @@ import path from "node:path";
 
 import {
   DEFAULT_OVERLAY_SETTINGS,
+  type BarSize,
   type OverlayCorner,
   type OverlaySettings,
+  type SmartCacheStyle,
 } from "../shared/contract.js";
 import { resolveSettingsPath } from "../shared/paths.js";
 
@@ -16,6 +18,9 @@ const VALID_CORNERS = new Set<OverlayCorner>([
   "top-right",
   "top-left",
 ]);
+
+const VALID_BAR_SIZES = new Set<BarSize>(["sm", "md", "lg"]);
+const VALID_CACHE_STYLES = new Set<SmartCacheStyle>(["pill", "bar"]);
 
 function clampRatio(value: unknown, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
@@ -44,11 +49,30 @@ export function normalizeSettings(
     typeof raw.corner === "string" && VALID_CORNERS.has(raw.corner as OverlayCorner)
       ? (raw.corner as OverlayCorner)
       : base.corner;
+  const barSize =
+    typeof raw.barSize === "string" && VALID_BAR_SIZES.has(raw.barSize as BarSize)
+      ? (raw.barSize as BarSize)
+      : base.barSize;
+  const smartCacheStyle =
+    typeof raw.smartCacheStyle === "string" &&
+    VALID_CACHE_STYLES.has(raw.smartCacheStyle as SmartCacheStyle)
+      ? (raw.smartCacheStyle as SmartCacheStyle)
+      : base.smartCacheStyle;
 
   return {
     enabled: typeof raw.enabled === "boolean" ? raw.enabled : base.enabled,
     expanded: typeof raw.expanded === "boolean" ? raw.expanded : base.expanded,
     corner,
+    barSize,
+    showTokenCount:
+      typeof raw.showTokenCount === "boolean" ? raw.showTokenCount : base.showTokenCount,
+    showSmartCache:
+      typeof raw.showSmartCache === "boolean" ? raw.showSmartCache : base.showSmartCache,
+    smartCacheStyle,
+    showCompactButton:
+      typeof raw.showCompactButton === "boolean"
+        ? raw.showCompactButton
+        : base.showCompactButton,
     warnThreshold,
     criticalThreshold,
     showCacheBreakdown:

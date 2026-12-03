@@ -126,6 +126,14 @@ describe("SettingsStore and shim", () => {
     expect(reloaded.get()).toEqual(updated);
     expect(normalizeSettings({ corner: "invalid" as never }).corner).toBe("composer-top");
     expect(normalizeSettings({ corner: "composer-bar" }).corner).toBe("composer-bar");
+    expect(normalizeSettings({ barSize: "lg", smartCacheStyle: "bar" })).toMatchObject({
+      barSize: "lg",
+      smartCacheStyle: "bar",
+    });
+    expect(normalizeSettings({ barSize: "huge" as never, smartCacheStyle: "weird" as never })).toMatchObject({
+      barSize: "md",
+      smartCacheStyle: "pill",
+    });
     expect(normalizeSettings({ customAutoCompactTokens: 400_000 }).customAutoCompactTokens).toBe(400_000);
     expect(normalizeSettings({ customAutoCompactTokens: 100 }).customAutoCompactTokens).toBeNull();
   });

@@ -18,7 +18,9 @@ export interface BreakdownCell {
 
 export interface SmartCacheViewModel {
   readonly state: SmartCacheState;
+  readonly hitPercent: number;
   readonly hitLabel: string;
+  readonly compactTimer: string;
   readonly statusLabel: string;
   readonly badgeLabel: string;
   readonly pillTitle: string;
@@ -163,7 +165,8 @@ export function buildSmartCacheViewModel(
 ): SmartCacheViewModel | null {
   if (!info || info.hitRatio === null) return null;
 
-  const hitPct = `${Math.round(info.hitRatio * 100)}%`;
+  const hitPercent = Math.min(100, Math.max(0, Math.round(info.hitRatio * 100)));
+  const hitPct = `${hitPercent}%`;
   const lastMs = info.lastTurnAt ? Date.parse(info.lastTurnAt) : NaN;
   const idleSec = Number.isFinite(lastMs) ? Math.max(0, (nowMs - lastMs) / 1000) : null;
 
@@ -180,10 +183,13 @@ export function buildSmartCacheViewModel(
     if (remaining > 0) {
       const state: SmartCacheState = remaining <= info.ttlSeconds * 0.2 ? "cooling" : "warm";
       const prefix = isExact ? "" : "~";
-      const statusLabel = `${prefix}${formatDurationShort(remaining)} left`;
+      const compactTimer = `${prefix}${formatDurationShort(remaining)}`;
+      const statusLabel = `${compactTimer} left`;
       return {
         state,
+        hitPercent,
         hitLabel: `${hitPct} hit`,
+        compactTimer,
         statusLabel,
         badgeLabel,
         pillTitle: `Smart Cache: ${hitPct} hit · ${statusLabel} (${badgeLabel})`,
@@ -192,7 +198,9 @@ export function buildSmartCacheViewModel(
 
     return {
       state: "cold",
+      hitPercent,
       hitLabel: `${hitPct} last`,
+      compactTimer: "Cold",
       statusLabel: `Cold · ${formatDurationShort(idleSec)} idle`,
       badgeLabel,
       pillTitle: `Smart Cache: likely cold after ${formatDurationShort(idleSec)} idle (${badgeLabel})`,
@@ -200,10 +208,13 @@ export function buildSmartCacheViewModel(
   }
 
   const state: SmartCacheState = info.hitRatio >= 0.4 ? "warm" : "cold";
-  const statusLabel = idleSec !== null ? `${formatDurationShort(idleSec)} ago` : "Measured";
+  const compactTimer = idleSec !== null ? formatDurationShort(idleSec) : "Live";
+  const statusLabel = idleSec !== null ? `${compactTimer} ago` : "Measured";
   return {
     state,
+    hitPercent,
     hitLabel: `${hitPct} hit`,
+    compactTimer,
     statusLabel,
     badgeLabel: "Live",
     pillTitle: `Smart Cache: ${hitPct} hit · last turn ${statusLabel}`,

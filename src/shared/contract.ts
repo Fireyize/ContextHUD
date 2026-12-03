@@ -35,10 +35,18 @@ export type OverlayCorner =
   | "top-right"
   | "top-left";
 
+export type BarSize = "sm" | "md" | "lg";
+export type SmartCacheStyle = "pill" | "bar";
+
 export interface OverlaySettings {
   readonly enabled: boolean;
   readonly expanded: boolean;
   readonly corner: OverlayCorner;
+  readonly barSize: BarSize;
+  readonly showTokenCount: boolean;
+  readonly showSmartCache: boolean;
+  readonly smartCacheStyle: SmartCacheStyle;
+  readonly showCompactButton: boolean;
   readonly warnThreshold: number;
   readonly criticalThreshold: number;
   readonly showCacheBreakdown: boolean;
@@ -50,6 +58,11 @@ export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
   enabled: true,
   expanded: false,
   corner: "composer-top",
+  barSize: "md",
+  showTokenCount: true,
+  showSmartCache: true,
+  smartCacheStyle: "pill",
+  showCompactButton: false,
   warnThreshold: 0.7,
   criticalThreshold: 0.85,
   showCacheBreakdown: true,
