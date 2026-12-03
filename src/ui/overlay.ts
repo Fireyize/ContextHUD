@@ -775,8 +775,6 @@ function renderSettingsPopover(
 
         <div data-update-slot="bottom">${updateHtml}</div>
 
-        <div data-manage-slot="true">${manageHtml}</div>
-
         <a class="github-btn" data-github-cta="true" href="${GITHUB_URL}" target="_blank" rel="noreferrer">
           <canvas class="github-btn-canvas" aria-hidden="true"></canvas>
           <span class="github-btn-left">
@@ -788,6 +786,8 @@ function renderSettingsPopover(
           </span>
           <span class="github-btn-arrow" aria-hidden="true">${LUCIDE_ICONS.arrowUpRight}</span>
         </a>
+
+        <div data-manage-slot="true">${manageHtml}</div>
       </div>
     </div>
   `;
@@ -1395,16 +1395,43 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     });
   };
 
-  const scrollSettingsToUpdates = (smooth: boolean): void => {
+  const scrollSettingsTo = (dest: number, smooth: boolean): void => {
     const popBody = popoverSlot.querySelector<HTMLElement>(".pop-body");
     if (!popBody) return;
-    const targetTop = Math.max(0, popBody.scrollHeight - popBody.clientHeight);
-    const dest = targetTop > 0 ? targetTop : popBody.scrollHeight;
     if (smooth && typeof popBody.scrollTo === "function") {
       popBody.scrollTo({ top: dest, behavior: "smooth" });
     } else {
       popBody.scrollTop = dest;
     }
+  };
+
+  const scrollSettingsToUpdates = (smooth: boolean): void => {
+    const popBody = popoverSlot.querySelector<HTMLElement>(".pop-body");
+    if (!popBody) return;
+    const maxScroll = Math.max(0, popBody.scrollHeight - popBody.clientHeight);
+    const section = popBody.querySelector<HTMLElement>('[data-update-section="true"]');
+    let dest = maxScroll > 0 ? maxScroll : popBody.scrollHeight;
+    if (section) {
+      const sectionRect =
+        typeof section.getBoundingClientRect === "function" ? section.getBoundingClientRect() : null;
+      const bodyRect =
+        typeof popBody.getBoundingClientRect === "function" ? popBody.getBoundingClientRect() : null;
+      if (sectionRect && bodyRect && Math.abs(sectionRect.top - bodyRect.top) > 0.5) {
+        const relativeTop = sectionRect.top - bodyRect.top + popBody.scrollTop;
+        dest = Math.min(maxScroll, Math.max(0, Math.round(relativeTop - 8)));
+      } else if (typeof section.offsetTop === "number" && section.offsetTop > 0) {
+        dest = Math.min(maxScroll, Math.max(0, section.offsetTop - 8));
+      }
+    }
+    scrollSettingsTo(dest, smooth);
+  };
+
+  const scrollSettingsToManage = (smooth: boolean): void => {
+    const popBody = popoverSlot.querySelector<HTMLElement>(".pop-body");
+    if (!popBody) return;
+    const maxScroll = Math.max(0, popBody.scrollHeight - popBody.clientHeight);
+    const dest = maxScroll > 0 ? maxScroll : popBody.scrollHeight;
+    scrollSettingsTo(dest, smooth);
   };
 
   const triggerHotReloadCelebration = (mark: StatusMarkController): void => {
@@ -2269,7 +2296,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     } else if (action === "prompt-uninstall" && uninstallSupported) {
       uninstallState = { phase: "confirm" };
       if (!renderManageSectionInPlace()) renderPopoverOnly();
-      scrollSettingsToUpdates(true);
+      scrollSettingsToManage(true);
     } else if (action === "cancel-uninstall") {
       uninstallState = { phase: "idle" };
       if (!renderManageSectionInPlace()) renderPopoverOnly();

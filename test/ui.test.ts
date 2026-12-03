@@ -474,6 +474,7 @@ class FakeElement {
   scrollTop = 0;
   scrollHeight = 520;
   clientHeight = 320;
+  offsetTop = 0;
   value = "";
   rawText = "";
   private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
@@ -912,12 +913,24 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     expect(bottomSlot?.textContent).toContain("Update to v0.1.4");
     expect(popBody!.scrollTop).toBe(180);
 
-    // Top scroll pill appears and smoothly scrolls to the bottom Updates card when clicked.
+    // Top scroll pill lands on [data-update-section] (keeping Updates + Star visible above Manage).
     const jumpPill = shadow?.querySelector('[data-action="scroll-to-updates"]');
+    const updateSection = shadow?.querySelector('[data-update-section="true"]');
     expect(jumpPill).not.toBeNull();
+    expect(updateSection).not.toBeNull();
+    updateSection!.offsetTop = 148;
     popBody!.scrollTop = 0;
     root?.dispatchEvent("click", { target: jumpPill });
-    expect(popBody!.scrollTop).toBe(200);
+    expect(popBody!.scrollTop).toBe(140);
+
+    // Settings footer places Updates -> Star on GitHub -> Manage in that exact order.
+    const bodyChildren = popBody!.children;
+    const updateSlotIdx = bodyChildren.findIndex((c) => c.getAttribute("data-update-slot") === "bottom");
+    const githubIdx = bodyChildren.findIndex((c) => c.getAttribute("data-github-cta") === "true");
+    const manageSlotIdx = bodyChildren.findIndex((c) => c.getAttribute("data-manage-slot") === "true");
+    expect(updateSlotIdx).toBeGreaterThan(-1);
+    expect(githubIdx).toBeGreaterThan(updateSlotIdx);
+    expect(manageSlotIdx).toBeGreaterThan(githubIdx);
 
     // Custom cap input parses shorthand, validates invalid inputs, and persists settings.
     const capInput = shadow?.querySelector("[data-custom-cap-input]");
@@ -1065,13 +1078,16 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
       "bottom-right",
     ]);
 
-    // Uninstall prompts inline confirmation before calling bridge.uninstall().
+    // Uninstall prompts inline confirmation before calling bridge.uninstall() and scrolls Manage into view.
+    const popBody = settingsPop!.querySelector(".pop-body");
+    popBody!.scrollTop = 0;
     const uninstallBtn = settingsPop!.querySelector('[data-action="prompt-uninstall"]');
     expect(uninstallBtn).not.toBeNull();
     root?.dispatchEvent("click", { target: uninstallBtn });
     expect(uninstallCalls.length).toBe(0);
     const confirmBox = shadow?.querySelector('[data-uninstall-confirm="true"]');
     expect(confirmBox).not.toBeNull();
+    expect(popBody!.scrollTop).toBe(200);
 
     // Cancel returns cleanly without uninstalling.
     const cancelBtn = shadow?.querySelector('[data-action="cancel-uninstall"]');
