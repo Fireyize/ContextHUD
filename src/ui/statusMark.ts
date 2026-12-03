@@ -156,7 +156,18 @@ export class StatusMarkController {
     this.status = options.status ?? ((root.getAttribute("data-status") as StatusMarkState | null) ?? "pending");
     this.progress = options.progress;
 
-    const { solid, targetArc, indeterminate } = this.computeTargets(this.status, this.progress);
+    const { determinate, solid, targetArc, indeterminate } = this.computeTargets(this.status, this.progress);
+    this.root.setAttribute("data-status", this.status);
+    if (indeterminate) {
+      this.root.setAttribute("data-indeterminate", "");
+    } else {
+      this.root.removeAttribute("data-indeterminate");
+    }
+    if (this.svg) {
+      const spoken =
+        SPOKEN[this.status] + (determinate ? `, ${Math.round(clamp01(this.progress!) * 100)}%` : "");
+      this.svg.setAttribute("aria-label", spoken);
+    }
     this.modeValue = solid ? 1 : 0;
     this.arcValue = targetArc;
     this.writeRing();

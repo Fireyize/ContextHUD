@@ -2,6 +2,12 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-03
+
+- Fix hot-reload boot race so an open Settings popover stays open across live updates and plays the StatusMark completion animation reliably.
+- Automatically scroll Settings to the top when an update becomes available so the featured Updates card and action button appear immediately.
+- Upgrade the "Star ContextHUD on GitHub" footer button with a rainbow gradient, cursor-reactive glowing edges, and a warmer personal note.
+
 ## [0.1.1] - 2026-12-03
 
 - Fix live model and token telemetry for native Antigravity subagents by matching child transcripts to T3 Code SQLite rows.

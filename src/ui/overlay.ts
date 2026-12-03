@@ -475,6 +475,7 @@ function renderSettingsPopover(
   settings: OverlaySettings,
   updateStatus: UpdateStatus,
   updaterSupported: boolean,
+  markStateOverride?: StatusMarkState,
 ): string {
   const barSizes: readonly { id: BarSize; label: string }[] = [
     { id: "sm", label: "Slim" },
@@ -501,7 +502,7 @@ function renderSettingsPopover(
 
   const cacheStyleOpacity = settings.showSmartCache ? "" : ` style="opacity:0.45;"`;
   const featuredUpdate = updaterSupported && isUpdateFeatured(updateStatus);
-  const updateHtml = renderUpdateSection(updateStatus, updaterSupported);
+  const updateHtml = renderUpdateSection(updateStatus, updaterSupported, markStateOverride);
 
   return `
     <div class="popover" data-settings-popover="true" role="dialog" aria-label="ContextHUD settings">
@@ -641,9 +642,17 @@ function renderSettingsPopover(
 
         <div data-update-slot="bottom">${featuredUpdate ? "" : updateHtml}</div>
 
-        <a class="github-btn" href="${GITHUB_URL}" target="_blank" rel="noreferrer">
-          ${LUCIDE_ICONS.star}
-          <span>Star ContextHUD on GitHub</span>
+        <a class="github-btn" data-github-cta="true" href="${GITHUB_URL}" target="_blank" rel="noreferrer">
+          <span class="github-btn-spot" aria-hidden="true"></span>
+          <span class="github-btn-border" aria-hidden="true"></span>
+          <span class="github-btn-content">
+            <span class="github-btn-emoji" aria-hidden="true">🌟</span>
+            <span class="github-btn-copy">
+              <span class="github-btn-title">Star ContextHUD on GitHub</span>
+              <span class="github-btn-sub">Built solo &amp; free — a star makes my day ✨</span>
+            </span>
+            <span class="github-btn-arrow" aria-hidden="true">↗</span>
+          </span>
         </a>
       </div>
     </div>
@@ -995,7 +1004,7 @@ function tryInsertCompactIntoComposer(): { readonly ok: boolean; readonly messag
   };
 }
 
-function mountOverlay(bridge: ContextHudBridge): void {
+export function mountOverlay(bridge: ContextHudBridge): void {
   if (window.__contexthudMounted) return;
   window.__contexthudMounted = true;
 
@@ -1042,7 +1051,9 @@ function mountOverlay(bridge: ContextHudBridge): void {
   const restoredState = window.__contexthudReloadState;
   delete window.__contexthudReloadState;
   let popoverMode: PopoverMode = restoredState?.popoverMode ?? "none";
-  let pendingHotReloadCelebration = Boolean(restoredState);
+  let preserveRestoredPopover = popoverMode !== "none";
+  let awaitingInitialSnapshot = true;
+  let pendingHotReloadCelebration = Boolean(restoredState?.fromHotReload);
   let updateMark: StatusMarkController | null = null;
   let celebrationTimer: ReturnType<typeof setTimeout> | null = null;
   let popoverAlign: PopoverAlign = "end";
@@ -1253,20 +1264,33 @@ function mountOverlay(bridge: ContextHudBridge): void {
     const bottomSlot = settingsPop.querySelector<HTMLElement>('[data-update-slot="bottom"]');
     if (!topSlot || !bottomSlot) return false;
 
+    const wasFeatured = topSlot.childElementCount > 0;
     const featured = updaterSupported && isUpdateFeatured(updateStatus);
-    const html = renderUpdateSection(updateStatus, updaterSupported);
+    const markOverride: StatusMarkState | undefined =
+      pendingHotReloadCelebration && updateStatus.phase === "updated" ? "running" : undefined;
+    const html = renderUpdateSection(updateStatus, updaterSupported, markOverride);
     topSlot.innerHTML = featured ? html : "";
     bottomSlot.innerHTML = featured ? "" : html;
+    if (featured && !wasFeatured) {
+      const popBody = settingsPop.querySelector<HTMLElement>(".pop-body");
+      if (popBody) popBody.scrollTop = 0;
+    }
     syncUpdateMark();
     return true;
   };
 
-  const hideAll = (): void => {
+  const isSettingsMounted = (): boolean =>
+    popoverMode === "settings" && popoverSlot.childElementCount > 0;
+
+  const hideAll = (clearPopover = true): void => {
     cancelBarAnim();
     destroyUpdateMark();
     host.style.display = "none";
-    popoverMode = "none";
-    popoverTrigger = null;
+    if (clearPopover) {
+      popoverMode = "none";
+      popoverTrigger = null;
+      preserveRestoredPopover = false;
+    }
     popoverSlot.innerHTML = "";
     barSlot.innerHTML = "";
     subDockSlot.removeAttribute("data-visible");
@@ -1427,14 +1451,16 @@ function mountOverlay(bridge: ContextHudBridge): void {
 
     const vm = buildOverlayViewModel(snapshot, settings);
     if (!settings.enabled || !activeThreadId || !vm.hasThread || !vm.hasTelemetry) {
-      hideAll();
+      const waitingForInitialTelemetry =
+        settings.enabled && preserveRestoredPopover && awaitingInitialSnapshot;
+      hideAll(!waitingForInitialTelemetry);
       return;
     }
 
     const wantsComposer = isComposerCorner(settings.corner);
     const anchored = applyAnchorPosition();
     if (wantsComposer && !anchored) {
-      hideAll();
+      hideAll(!preserveRestoredPopover);
       return;
     }
 
@@ -1597,7 +1623,14 @@ function mountOverlay(bridge: ContextHudBridge): void {
 
     if (popoverMode === "settings") {
       const existingMark = updateMark;
-      popoverSlot.innerHTML = renderSettingsPopover(settings, updateStatus, updaterSupported);
+      const markOverride: StatusMarkState | undefined =
+        pendingHotReloadCelebration && updateStatus.phase === "updated" ? "running" : undefined;
+      popoverSlot.innerHTML = renderSettingsPopover(
+        settings,
+        updateStatus,
+        updaterSupported,
+        markOverride,
+      );
       if (existingMark) {
         updateMark = existingMark;
       }
@@ -1617,6 +1650,8 @@ function mountOverlay(bridge: ContextHudBridge): void {
         !sideDockShowing,
       );
     }
+
+    preserveRestoredPopover = false;
 
     const nextBody = popoverSlot.querySelector<HTMLElement>(".pop-body");
     if (nextBody && prevScrollTop > 0) {
@@ -1786,10 +1821,10 @@ function mountOverlay(bridge: ContextHudBridge): void {
     void bridge.setSettings(patch).then((saved) => {
       if (tornDown) return;
       settings = saved;
-      if (popoverMode !== "settings") {
-        renderAll();
-      } else {
+      if (isSettingsMounted()) {
         renderBarOnly();
+      } else {
+        renderAll();
       }
     });
   };
@@ -1800,15 +1835,18 @@ function mountOverlay(bridge: ContextHudBridge): void {
     const action = target.dataset["action"];
 
     if (action === "toggle-settings") {
+      preserveRestoredPopover = false;
       popoverMode = popoverMode === "settings" ? "none" : "settings";
       popoverAlign = "end";
       popoverTrigger = null;
       renderAll();
     } else if (action === "open-settings") {
+      preserveRestoredPopover = false;
       popoverMode = "settings";
       popoverTrigger = null;
       renderAll();
     } else if (action === "toggle-details") {
+      preserveRestoredPopover = false;
       if (popoverMode === "details") {
         popoverMode = "none";
         popoverTrigger = null;
@@ -1839,6 +1877,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
       }
       renderAll();
     } else if (action === "close-popover") {
+      preserveRestoredPopover = false;
       popoverMode = "none";
       popoverTrigger = null;
       renderAll();
@@ -1935,6 +1974,26 @@ function mountOverlay(bridge: ContextHudBridge): void {
     }
   });
 
+  root.addEventListener("pointermove", (event) => {
+    const cta = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-github-cta="true"]');
+    if (!cta) return;
+    const rect = cta.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, event.clientY - rect.top));
+    cta.style.setProperty("--mx", `${x.toFixed(1)}px`);
+    cta.style.setProperty("--my", `${y.toFixed(1)}px`);
+    cta.setAttribute("data-hover", "true");
+  });
+
+  root.addEventListener("pointerout", (event) => {
+    const cta = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-github-cta="true"]');
+    if (!cta) return;
+    const related = event.relatedTarget as Node | null;
+    if (related && cta.contains(related)) return;
+    cta.removeAttribute("data-hover");
+  });
+
   // Close open popover when clicking outside the overlay or pressing Escape.
   document.addEventListener(
     "pointerdown",
@@ -1942,6 +2001,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
       if (popoverMode === "none") return;
       const path = event.composedPath();
       if (!path.includes(host)) {
+        preserveRestoredPopover = false;
         popoverMode = "none";
         popoverTrigger = null;
         renderAll();
@@ -1954,6 +2014,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
     "keydown",
     (event) => {
       if (event.key === "Escape" && popoverMode !== "none") {
+        preserveRestoredPopover = false;
         popoverMode = "none";
         popoverTrigger = null;
         renderAll();
@@ -1978,11 +2039,13 @@ function mountOverlay(bridge: ContextHudBridge): void {
     lastSubDockDataSig = "";
     compactNotice = null;
     if (prevThreadId !== null || !nextThreadId) {
+      preserveRestoredPopover = false;
       popoverMode = "none";
       popoverTrigger = null;
     }
 
     if (!nextThreadId) {
+      awaitingInitialSnapshot = false;
       snapshot = null;
       void bridge.unsubscribe();
       renderAll();
@@ -1991,16 +2054,18 @@ function mountOverlay(bridge: ContextHudBridge): void {
 
     void bridge.subscribe(nextThreadId).then((initial) => {
       if (tornDown || activeThreadId !== nextThreadId) return;
+      awaitingInitialSnapshot = false;
       snapshot = initial;
-      if (popoverMode === "settings") renderBarOnly();
+      if (isSettingsMounted()) renderBarOnly();
       else renderAll();
     });
   };
 
   unsubSnapshot = bridge.onSnapshotUpdate((event) => {
     if (tornDown || event.threadId !== activeThreadId) return;
+    awaitingInitialSnapshot = false;
     snapshot = event.snapshot;
-    if (popoverMode === "settings") {
+    if (isSettingsMounted()) {
       renderBarOnly();
     } else {
       renderAll();

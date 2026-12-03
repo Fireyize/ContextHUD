@@ -1506,31 +1506,208 @@ button, a {
 }
 
 .github-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+  position: relative;
+  display: block;
+  flex: none;
   width: 100%;
-  height: 28px;
-  border-radius: 7px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  background: color-mix(in srgb, var(--muted, rgba(255, 255, 255, 0.05)) 75%, transparent);
-  color: var(--muted-foreground, rgba(255, 255, 255, 0.8));
-  font-size: 11.5px;
-  font-weight: 500;
+  border-radius: 10px;
   text-decoration: none;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+  isolation: isolate;
+  color: var(--foreground, #f4f4f5);
+  background: linear-gradient(
+    130deg,
+    color-mix(in srgb, #fb7185 11%, var(--card, #18181b)) 0%,
+    color-mix(in srgb, #f59e0b 6%, var(--card, #18181b)) 24%,
+    color-mix(in srgb, #34d399 7%, var(--card, #18181b)) 48%,
+    color-mix(in srgb, #38bdf8 9%, var(--card, #18181b)) 74%,
+    color-mix(in srgb, #a78bfa 12%, var(--card, #18181b)) 100%
+  );
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 10%, transparent);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.github-btn:hover {
-  background: var(--muted, rgba(255, 255, 255, 0.1));
-  border-color: color-mix(in srgb, var(--foreground, #fff) 20%, transparent);
-  color: var(--foreground, #f4f4f5);
+.github-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: linear-gradient(
+    115deg,
+    #fb7185 0%,
+    #fbbf24 18%,
+    #34d399 36%,
+    #38bdf8 54%,
+    #a78bfa 72%,
+    #f472b6 88%,
+    #fb7185 100%
+  );
+  background-size: 240% 240%;
+  animation: t3t-rainbow-flow 7s ease-in-out infinite alternate;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.72;
+  pointer-events: none;
+  z-index: 3;
+  transition: opacity 180ms ease;
+}
+
+.github-btn::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background:
+    radial-gradient(
+      115px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(244, 114, 182, 0.56) 0%,
+      rgba(99, 102, 241, 0.46) 42%,
+      rgba(56, 189, 248, 0.36) 70%,
+      transparent 100%
+    ),
+    linear-gradient(
+      115deg,
+      rgba(251, 113, 133, 0.32),
+      rgba(251, 191, 36, 0.26),
+      rgba(52, 211, 153, 0.26),
+      rgba(56, 189, 248, 0.32),
+      rgba(167, 139, 250, 0.34),
+      rgba(244, 114, 182, 0.32)
+    );
+  filter: blur(10px);
+  opacity: 0.22;
+  pointer-events: none;
+  z-index: -1;
+  transition: opacity 200ms ease;
+}
+
+.github-btn:hover::before,
+.github-btn[data-hover="true"]::before {
+  opacity: 1;
+}
+
+.github-btn:hover::after,
+.github-btn[data-hover="true"]::after {
+  opacity: 0.58;
 }
 
 .github-btn:active {
   transform: scale(0.985);
+}
+
+.github-btn-spot {
+  position: absolute;
+  inset: 1.5px;
+  border-radius: 8.5px;
+  background: radial-gradient(
+    155px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(244, 114, 182, 0.16) 0%,
+    rgba(167, 139, 250, 0.13) 34%,
+    rgba(56, 189, 248, 0.09) 58%,
+    transparent 80%
+  );
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+  transition: opacity 180ms ease;
+}
+
+.github-btn[data-hover="true"] .github-btn-spot {
+  opacity: 1;
+}
+
+.github-btn-border {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.75px;
+  background: radial-gradient(
+    115px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(255, 255, 255, 0.72) 24%,
+    rgba(244, 114, 182, 0.48) 48%,
+    rgba(56, 189, 248, 0.28) 68%,
+    transparent 82%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 4;
+  transition: opacity 180ms ease;
+}
+
+.github-btn[data-hover="true"] .github-btn-border {
+  opacity: 1;
+}
+
+.github-btn-content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: inherit;
+}
+
+.github-btn-emoji {
+  font-size: 17px;
+  line-height: 1;
+  flex: none;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.github-btn:hover .github-btn-emoji,
+.github-btn[data-hover="true"] .github-btn-emoji {
+  transform: scale(1.16) rotate(-8deg);
+}
+
+.github-btn-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.github-btn-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground, #f4f4f5);
+  letter-spacing: -0.01em;
+}
+
+.github-btn-sub {
+  font-size: 10.5px;
+  color: var(--muted-foreground, rgba(255, 255, 255, 0.68));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.github-btn-arrow {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted-foreground, rgba(255, 255, 255, 0.6));
+  flex: none;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease;
+}
+
+.github-btn:hover .github-btn-arrow,
+.github-btn[data-hover="true"] .github-btn-arrow {
+  transform: translate(2px, -2px);
+  color: var(--foreground, #f4f4f5);
+}
+
+@keyframes t3t-rainbow-flow {
+  0%   { background-position: 0% 50%; }
+  100% { background-position: 100% 50%; }
 }
 
 .update-dot {

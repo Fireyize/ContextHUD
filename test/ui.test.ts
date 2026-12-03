@@ -1,10 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_OVERLAY_SETTINGS, type UpdateStatus } from "../src/shared/contract.js";
+import {
+  CONTEXTHUD_VERSION,
+  DEFAULT_OVERLAY_SETTINGS,
+  type ContextHudBridge,
+  type OverlaySettings,
+  type SnapshotUpdateEvent,
+  type UpdateStatus,
+} from "../src/shared/contract.js";
 import type { ThreadSnapshot } from "../src/telemetry/types.js";
 import { buildOverlayViewModel, buildSmartCacheViewModel, getContextSeverity } from "../src/ui/model.js";
 import {
   isUpdateFeatured,
+  mountOverlay,
   renderUpdateSection,
   updatePhaseToStatusMark,
 } from "../src/ui/overlay.js";
@@ -288,5 +296,635 @@ describe("Updates card & StatusMark", () => {
     const mark = renderStatusMarkMarkup({ status: "running", size: 18 });
     expect(mark).toContain('data-status="running"');
     expect(mark).toContain('data-indeterminate=""');
+  });
+});
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+class FakeStyle {
+  private readonly props = new Map<string, string>();
+  display = "";
+  top = "";
+  right = "";
+  bottom = "";
+  left = "";
+  width = "";
+  opacity = "";
+
+  setProperty(name: string, value: string): void {
+    this.props.set(name, value);
+  }
+
+  getPropertyValue(name: string): string {
+    return this.props.get(name) ?? "";
+  }
+
+  removeProperty(name: string): void {
+    this.props.delete(name);
+  }
+}
+
+function matchesSimpleSelector(el: FakeElement, selector: string): boolean {
+  const parts = selector.split(",").map((s) => s.trim()).filter(Boolean);
+  if (parts.length > 1) return parts.some((p) => matchesSimpleSelector(el, p));
+
+  const tokens = selector.match(/(?:\.[a-zA-Z0-9_-]+|\[[^\]]+\]|^[a-zA-Z0-9_-]+)/g) ?? [];
+  if (tokens.length === 0) return false;
+  for (const token of tokens) {
+    if (token.startsWith(".")) {
+      const cls = token.slice(1);
+      if (!el.className.split(/\s+/).includes(cls)) return false;
+    } else if (token.startsWith("[")) {
+      const inner = token.slice(1, -1);
+      const eq = inner.indexOf("=");
+      if (eq === -1) {
+        if (!el.hasAttribute(inner)) return false;
+      } else {
+        const attr = inner.slice(0, eq).trim();
+        const rawVal = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+        if (el.getAttribute(attr) !== rawVal) return false;
+      }
+    } else if (el.tagName !== token.toUpperCase()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseMiniHtml(html: string): FakeElement[] {
+  const roots: FakeElement[] = [];
+  const stack: FakeElement[] = [];
+  const voidTags = new Set(["circle", "path", "rect", "line", "br", "hr", "img", "input"]);
+  const tokenRe = /<(\/?)([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(html)) !== null) {
+    const [, closing, tag, attrStr, text] = match;
+    if (text !== undefined) {
+      const top = stack[stack.length - 1];
+      if (top) top.rawText += text;
+      continue;
+    }
+    const lowerTag = (tag ?? "div").toLowerCase();
+    if (closing) {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i]?.tagName === lowerTag.toUpperCase()) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const el = new FakeElement(lowerTag);
+    const attrs = attrStr ?? "";
+    const selfClosing = attrs.trimEnd().endsWith("/") || voidTags.has(lowerTag);
+    const attrRe = /([a-zA-Z0-9:_-]+)(?:\s*=\s*"([^"]*)")?/g;
+    let attrMatch: RegExpExecArray | null;
+    while ((attrMatch = attrRe.exec(attrs)) !== null) {
+      const name = attrMatch[1];
+      if (!name || name === "/") continue;
+      const val = attrMatch[2] ?? "";
+      if (name === "class") el.className = val;
+      else if (name === "id") el.id = val;
+      else el.setAttribute(name, val);
+    }
+    const parent = stack[stack.length - 1];
+    if (parent) parent.appendChild(el);
+    else roots.push(el);
+    if (!selfClosing) stack.push(el);
+  }
+  return roots;
+}
+
+class FakeElement {
+  readonly tagName: string;
+  id = "";
+  className = "";
+  readonly style = new FakeStyle();
+  readonly attrs = new Map<string, string>();
+  readonly children: FakeElement[] = [];
+  parentElement: FakeElement | null = null;
+  shadowRoot: FakeElement | null = null;
+  scrollTop = 0;
+  rawText = "";
+  private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+
+  constructor(tag: string) {
+    this.tagName = tag.toUpperCase();
+  }
+
+  get isConnected(): boolean {
+    let cur: FakeElement | null = this;
+    while (cur) {
+      if (cur.tagName === "BODY" || cur.tagName === "SHADOW-ROOT") return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  get childElementCount(): number {
+    return this.children.length;
+  }
+
+  get dataset(): Record<string, string | undefined> {
+    const out: Record<string, string | undefined> = {};
+    for (const [k, v] of this.attrs) {
+      if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+        out[camel] = v;
+      }
+    }
+    return out;
+  }
+
+  get textContent(): string {
+    return this.rawText + this.children.map((c) => c.textContent).join("");
+  }
+
+  set textContent(val: string) {
+    this.rawText = val;
+    this.children.length = 0;
+  }
+
+  get innerHTML(): string {
+    return this.rawText;
+  }
+
+  set innerHTML(html: string) {
+    this.children.length = 0;
+    this.rawText = html;
+    for (const child of parseMiniHtml(html)) {
+      this.appendChild(child);
+    }
+  }
+
+  attachShadow(): FakeElement {
+    const sr = new FakeElement("shadow-root");
+    this.shadowRoot = sr;
+    return sr;
+  }
+
+  append(...nodes: FakeElement[]): void {
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  appendChild(node: FakeElement): FakeElement {
+    if (node.parentElement) {
+      const idx = node.parentElement.children.indexOf(node);
+      if (idx >= 0) node.parentElement.children.splice(idx, 1);
+    }
+    node.parentElement = this;
+    this.children.push(node);
+    return node;
+  }
+
+  replaceChildren(...nodes: FakeElement[]): void {
+    this.children.length = 0;
+    this.rawText = "";
+    this.append(...nodes);
+  }
+
+  remove(): void {
+    if (!this.parentElement) return;
+    const idx = this.parentElement.children.indexOf(this);
+    if (idx >= 0) this.parentElement.children.splice(idx, 1);
+    this.parentElement = null;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.attrs.has(name);
+  }
+
+  removeAttribute(name: string): void {
+    this.attrs.delete(name);
+  }
+
+  contains(target: unknown): boolean {
+    let cur = target as FakeElement | null;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  closest(selector: string): FakeElement | null {
+    let cur: FakeElement | null = this;
+    while (cur) {
+      if (matchesSimpleSelector(cur, selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      for (const child of node.children) {
+        if (matchesSimpleSelector(child, selector)) out.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return out;
+  }
+
+  querySelector(selector: string): FakeElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  addEventListener(type: string, fn: (event: unknown) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  dispatchEvent(type: string, event: Record<string, unknown>): void {
+    for (const fn of this.listeners.get(type) ?? []) {
+      fn(event);
+    }
+  }
+
+  getBoundingClientRect(): DOMRect {
+    return {
+      left: 100,
+      top: 620,
+      right: 780,
+      bottom: 720,
+      width: 680,
+      height: 100,
+      x: 100,
+      y: 620,
+      toJSON: () => ({}),
+    } as DOMRect;
+  }
+}
+
+function makeTelemetrySnapshot(threadId = "thread-1"): ThreadSnapshot {
+  return {
+    threadId,
+    title: "Live Updater Test",
+    provider: "claudeAgent",
+    updatedAt: "2026-12-03T07:00:00Z",
+    parent: {
+      id: threadId,
+      role: "parent",
+      title: "Live Updater Test",
+      provider: "claudeAgent",
+      model: "claude-opus-4-6",
+      status: "idle",
+      origin: null,
+      context: { usedTokens: 40_000, maxTokens: 200_000, ratio: 0.2 },
+      cumulative: {
+        totalTokens: 120_000,
+        inputTokens: 110_000,
+        uncachedInputTokens: 10_000,
+        cachedInputTokens: 90_000,
+        cacheCreationTokens: 10_000,
+        outputTokens: 10_000,
+        reasoningTokens: 0,
+        requestCount: 4,
+      },
+      source: "sqlite_turns",
+      startedAt: null,
+      completedAt: null,
+      updatedAt: null,
+    },
+    subagents: [],
+    totals: {
+      totalTokens: 120_000,
+      inputTokens: 110_000,
+      uncachedInputTokens: 10_000,
+      cachedInputTokens: 90_000,
+      cacheCreationTokens: 10_000,
+      outputTokens: 10_000,
+      reasoningTokens: 0,
+      requestCount: 4,
+    },
+    activeAgentCount: 0,
+    totalAgentCount: 1,
+  };
+}
+
+function setupFakeBrowserEnv(hash = "#/env-local/thread-1") {
+  const body = new FakeElement("body");
+  const head = new FakeElement("head");
+  const documentElement = new FakeElement("html");
+  const composer = new FakeElement("div");
+  composer.setAttribute("data-chat-composer-main-surface", "true");
+  body.appendChild(composer);
+
+  const g = globalThis as Record<string, unknown>;
+  const fakeWindow: Record<string, unknown> = {
+    location: { hash, pathname: "/", protocol: "t3code:", host: "app" },
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    matchMedia: () => ({ matches: false }),
+  };
+  const fakeDocument = {
+    body,
+    head,
+    documentElement,
+    readyState: "complete",
+    createElement: (tag: string) => new FakeElement(tag),
+    querySelector: (selector: string) => {
+      if (selector.includes("data-chat-composer-main-surface")) return composer;
+      return body.querySelector(selector);
+    },
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+
+  g["window"] = fakeWindow;
+  g["document"] = fakeDocument;
+  g["history"] = { pushState: () => {}, replaceState: () => {} };
+
+  return {
+    body,
+    fakeWindow,
+    cleanup: () => {
+      const teardown = fakeWindow["__contexthudTeardown"] as (() => void) | undefined;
+      teardown?.();
+      delete g["window"];
+      delete g["document"];
+      delete g["history"];
+    },
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    vi.useRealTimers();
+    for (const fn of cleanups.splice(0)) fn();
+  });
+
+  it("keeps restored Settings open across hot-reload boot ordering and plays StatusMark celebration", async () => {
+    vi.useFakeTimers();
+    const env = setupFakeBrowserEnv("#/env-local/thread-1");
+    cleanups.push(env.cleanup);
+
+    env.fakeWindow["__contexthudReloadState"] = { popoverMode: "settings", fromHotReload: true };
+
+    const settingsDef = createDeferred<OverlaySettings>();
+    const updateDef = createDeferred<UpdateStatus>();
+    const subscribeDef = createDeferred<ThreadSnapshot | null>();
+    let onUpdateCb: ((status: UpdateStatus) => void) | null = null;
+
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: () => subscribeDef.promise,
+      unsubscribe: async () => {},
+      getSettings: () => settingsDef.promise,
+      setSettings: async (patch) => ({ ...DEFAULT_OVERLAY_SETTINGS, ...patch }),
+      onSnapshotUpdate: (_cb: (event: SnapshotUpdateEvent) => void) => () => {},
+      getUpdateStatus: () => updateDef.promise,
+      checkForUpdates: async () => ({
+        phase: "up_to_date",
+        currentVersion: CONTEXTHUD_VERSION,
+        latestVersion: CONTEXTHUD_VERSION,
+        releaseUrl: null,
+        notes: null,
+        checkedAt: Date.now(),
+        error: null,
+        minShimVersion: 1,
+      }),
+      onUpdateStatus: (cb) => {
+        onUpdateCb = cb;
+        return () => {
+          onUpdateCb = null;
+        };
+      },
+    };
+
+    mountOverlay(bridge);
+
+    // Resolve update status and settings BEFORE subscribe() resolves with telemetry.
+    updateDef.resolve({
+      phase: "updated",
+      currentVersion: CONTEXTHUD_VERSION,
+      latestVersion: CONTEXTHUD_VERSION,
+      releaseUrl: `https://github.com/Fireyize/ContextHUD/releases/tag/v${CONTEXTHUD_VERSION}`,
+      notes: "Hot reload fix",
+      checkedAt: Date.now(),
+      error: null,
+      minShimVersion: 1,
+      hotReloadToken: `${CONTEXTHUD_VERSION}-123`,
+    });
+    settingsDef.resolve(DEFAULT_OVERLAY_SETTINGS);
+    await flushMicrotasks();
+
+    // Now telemetry arrives: Settings must render open at top with featured "Updated" card.
+    subscribeDef.resolve(makeTelemetrySnapshot("thread-1"));
+    await flushMicrotasks();
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host");
+    expect(host?.style.display).toBe("");
+    const shadow = host?.shadowRoot;
+    const settingsPop = shadow?.querySelector('[data-settings-popover="true"]');
+    expect(settingsPop).not.toBeNull();
+
+    const topSlot = settingsPop?.querySelector('[data-update-slot="top"]');
+    expect(topSlot?.childElementCount).toBeGreaterThan(0);
+    expect(topSlot?.textContent).toContain(`Updated to v${CONTEXTHUD_VERSION}`);
+
+    // Celebration starts in "running" and transitions to "done" after 260ms.
+    const mark = settingsPop?.querySelector(".status-mark");
+    expect(mark?.getAttribute("data-status")).toBe("running");
+
+    vi.advanceTimersByTime(270);
+    expect(mark?.getAttribute("data-status")).toBe("done");
+    expect(onUpdateCb).not.toBeNull();
+  });
+
+  it("scrolls Settings to top when Updates transitions into featured top slot and drives cursor glow on GitHub CTA", async () => {
+    const env = setupFakeBrowserEnv("#/env-local/thread-1");
+    cleanups.push(env.cleanup);
+
+    env.fakeWindow["__contexthudReloadState"] = { popoverMode: "settings", fromHotReload: false };
+
+    let onUpdateCb: ((status: UpdateStatus) => void) | null = null;
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: async () => makeTelemetrySnapshot("thread-1"),
+      unsubscribe: async () => {},
+      getSettings: async () => DEFAULT_OVERLAY_SETTINGS,
+      setSettings: async (patch) => ({ ...DEFAULT_OVERLAY_SETTINGS, ...patch }),
+      onSnapshotUpdate: () => () => {},
+      getUpdateStatus: async () => ({
+        phase: "idle",
+        currentVersion: CONTEXTHUD_VERSION,
+        latestVersion: null,
+        releaseUrl: null,
+        notes: null,
+        checkedAt: null,
+        error: null,
+        minShimVersion: 1,
+      }),
+      checkForUpdates: async () => ({
+        phase: "available",
+        currentVersion: CONTEXTHUD_VERSION,
+        latestVersion: "0.1.3",
+        releaseUrl: "https://github.com/Fireyize/ContextHUD/releases/tag/v0.1.3",
+        notes: null,
+        checkedAt: Date.now(),
+        error: null,
+        minShimVersion: 1,
+      }),
+      onUpdateStatus: (cb) => {
+        onUpdateCb = cb;
+        return () => {};
+      },
+    };
+
+    mountOverlay(bridge);
+    await flushMicrotasks();
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host");
+    const shadow = host?.shadowRoot;
+    const root = shadow?.querySelector(".root");
+    const popBody = shadow?.querySelector(".pop-body");
+    expect(popBody).not.toBeNull();
+
+    // User scrolled down to the bottom of Settings to click Check.
+    popBody!.scrollTop = 180;
+    onUpdateCb?.({
+      phase: "available",
+      currentVersion: CONTEXTHUD_VERSION,
+      latestVersion: "0.1.3",
+      releaseUrl: "https://github.com/Fireyize/ContextHUD/releases/tag/v0.1.3",
+      notes: null,
+      checkedAt: Date.now(),
+      error: null,
+      minShimVersion: 1,
+    });
+
+    const topSlot = shadow?.querySelector('[data-update-slot="top"]');
+    expect(topSlot?.childElementCount).toBeGreaterThan(0);
+    expect(topSlot?.textContent).toContain("Update to v0.1.3");
+    expect(popBody!.scrollTop).toBe(0);
+
+    // GitHub CTA has personal rainbow styling hooks and tracks cursor coordinates.
+    const githubCta = shadow?.querySelector('[data-github-cta="true"]');
+    expect(githubCta).not.toBeNull();
+    expect(githubCta?.textContent).toContain("🌟");
+    expect(githubCta?.textContent).toContain("Star ContextHUD on GitHub");
+
+    root?.dispatchEvent("pointermove", {
+      target: githubCta,
+      clientX: 164,
+      clientY: 642,
+    });
+    expect(githubCta?.getAttribute("data-hover")).toBe("true");
+    expect(githubCta?.style.getPropertyValue("--mx")).toBe("64.0px");
+    expect(githubCta?.style.getPropertyValue("--my")).toBe("22.0px");
+
+    root?.dispatchEvent("pointerout", {
+      target: githubCta,
+      relatedTarget: null,
+    });
+    expect(githubCta?.getAttribute("data-hover")).toBeNull();
+  });
+
+  it("celebrates hot-reload even when subscribe() resolves before getUpdateStatus()", async () => {
+    vi.useFakeTimers();
+    const env = setupFakeBrowserEnv("#/env-local/thread-1");
+    cleanups.push(env.cleanup);
+
+    env.fakeWindow["__contexthudReloadState"] = { popoverMode: "settings", fromHotReload: true };
+
+    const updateDef = createDeferred<UpdateStatus>();
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: async () => makeTelemetrySnapshot("thread-1"),
+      unsubscribe: async () => {},
+      getSettings: async () => DEFAULT_OVERLAY_SETTINGS,
+      setSettings: async (patch) => ({ ...DEFAULT_OVERLAY_SETTINGS, ...patch }),
+      onSnapshotUpdate: () => () => {},
+      getUpdateStatus: () => updateDef.promise,
+      checkForUpdates: async () => ({
+        phase: "up_to_date",
+        currentVersion: CONTEXTHUD_VERSION,
+        latestVersion: CONTEXTHUD_VERSION,
+        releaseUrl: null,
+        notes: null,
+        checkedAt: Date.now(),
+        error: null,
+        minShimVersion: 1,
+      }),
+    };
+
+    mountOverlay(bridge);
+    await flushMicrotasks();
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host");
+    const shadow = host?.shadowRoot;
+    const popBody = shadow?.querySelector(".pop-body");
+    expect(popBody).not.toBeNull();
+    popBody!.scrollTop = 140;
+
+    // Now getUpdateStatus resolves with phase "updated" after Settings is already mounted.
+    updateDef.resolve({
+      phase: "updated",
+      currentVersion: CONTEXTHUD_VERSION,
+      latestVersion: CONTEXTHUD_VERSION,
+      releaseUrl: `https://github.com/Fireyize/ContextHUD/releases/tag/v${CONTEXTHUD_VERSION}`,
+      notes: null,
+      checkedAt: Date.now(),
+      error: null,
+      minShimVersion: 1,
+      hotReloadToken: `${CONTEXTHUD_VERSION}-456`,
+    });
+    await flushMicrotasks();
+
+    const topSlot = shadow?.querySelector('[data-update-slot="top"]');
+    expect(topSlot?.childElementCount).toBeGreaterThan(0);
+    expect(topSlot?.textContent).toContain(`Updated to v${CONTEXTHUD_VERSION}`);
+    expect(popBody!.scrollTop).toBe(0);
+
+    const mark = shadow?.querySelector(".status-mark");
+    expect(mark?.getAttribute("data-status")).toBe("running");
+
+    vi.advanceTimersByTime(270);
+    expect(mark?.getAttribute("data-status")).toBe("done");
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "contexthud",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Live, accurate context occupancy and cumulative token usage for T3 Code agents and subagents.",
   "type": "module",
   "license": "MIT",

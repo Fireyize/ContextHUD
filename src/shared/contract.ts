@@ -1,6 +1,6 @@
 import type { ThreadSnapshot } from "../telemetry/types.js";
 
-export const CONTEXTHUD_VERSION = "0.1.1";
+export const CONTEXTHUD_VERSION = "0.1.2";
 export const CONTEXTHUD_SHIM_VERSION = 1;
 export const CONTEXTHUD_PRELOAD_VERSION = 1;
 export const CONTEXTHUD_REPO = "Fireyize/ContextHUD";
