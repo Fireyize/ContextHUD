@@ -423,4 +423,246 @@ describe("Antigravity transcript fallback & monitor integration", () => {
     expect(vm.completedSubagents).toHaveLength(2);
     expect(vm.runningSubagents).toHaveLength(0);
   });
+
+  it("pairs Antigravity PLANNER_RESPONSE invoke_subagent calls with GENERIC creation records and enriches SQLite call_* subagents without duplicates", () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, "statev2.sqlite");
+    const brainDir = path.join(dir, "brain");
+    const parentConv = "6ddf9bc6-2711-4df4-b63c-cabd35bb0b9e";
+    const childA = "f6555f94-d99d-435d-b7e6-a60a4562d173";
+    const childB = "77777777-8888-9999-aaaa-bbbbbbbbbbbb";
+    const unrelatedUuid = "99999999-1111-2222-3333-444444444444";
+
+    for (const id of [parentConv, childA, childB]) {
+      fs.mkdirSync(path.join(brainDir, id, ".system_generated", "logs"), { recursive: true });
+    }
+
+    const parentTranscript = [
+      JSON.stringify({
+        step_index: 88,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-03T04:37:37Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 2970,
+        cache_read_tokens: 138247,
+        output_tokens: 2543,
+        tool_calls: [
+          {
+            name: "invoke_subagent",
+            args: {
+              Role: "HUD GIF Renderer",
+              Prompt: `Render the HUD bar using ref ${unrelatedUuid}`,
+              TypeName: "self",
+            },
+          },
+          {
+            name: "invoke_subagent",
+            args: {
+              Role: "Docs Checker",
+              Prompt: "Verify README links and screenshots",
+              TypeName: "research",
+            },
+          },
+        ],
+      }),
+      // Out-of-order creation records to prove child step-0 prompt matching disambiguates parallel subagents.
+      JSON.stringify({
+        step_index: 90,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-03T04:38:04Z",
+        content: `Created the following subagent:\n{\n  "conversationId": "${childB}"\n}`,
+      }),
+      JSON.stringify({
+        step_index: 91,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-03T04:38:05Z",
+        content: `Created the following subagent:\n{\n  "conversationId": "${childA}"\n}`,
+      }),
+      JSON.stringify({
+        step_index: 124,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        created_at: "2026-12-03T04:50:09Z",
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-03T04:50:09Z sender=${childA} priority=MESSAGE_PRIORITY_HIGH content=Done\n</SYSTEM_MESSAGE>`,
+      }),
+    ].join("\n");
+
+    const extracted = extractAntigravityChildRefs(parentTranscript, parentConv);
+    expect(extracted.map((r) => r.conversationId)).toEqual([childB, childA]);
+    expect(extracted.find((r) => r.conversationId === childA)?.status).toBe("completed");
+    expect(extracted.find((r) => r.conversationId === childB)?.status).toBe("running");
+
+    fs.writeFileSync(
+      path.join(brainDir, parentConv, ".system_generated", "logs", "transcript_full.jsonl"),
+      `${parentTranscript}\n`,
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(brainDir, childA, ".system_generated", "logs", "transcript_full.jsonl"),
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: "SYSTEM",
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          created_at: "2026-12-03T04:38:05Z",
+          content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-03T04:38:05Z sender=${parentConv} priority=MESSAGE_PRIORITY_HIGH content=Render the HUD bar using ref ${unrelatedUuid}\n</SYSTEM_MESSAGE>`,
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-03T04:38:10Z",
+          model: "gemini-4-neon-high",
+          input_tokens: 2_538,
+          cache_read_tokens: 155_074,
+          output_tokens: 98,
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(brainDir, childB, ".system_generated", "logs", "transcript_full.jsonl"),
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: "SYSTEM",
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          created_at: "2026-12-03T04:38:04Z",
+          content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-03T04:38:04Z sender=${parentConv} priority=MESSAGE_PRIORITY_HIGH content=Verify README links and screenshots\n</SYSTEM_MESSAGE>`,
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-03T04:38:09Z",
+          model: "gemini-4-neon-flash",
+          input_tokens: 1_000,
+          cache_read_tokens: 10_000,
+          output_tokens: 200,
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_threads (
+        thread_id TEXT PRIMARY KEY, title TEXT, default_provider TEXT, updated_at TEXT, deleted_at TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_provider_threads (
+        provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT, status TEXT, updated_at TEXT, payload_json TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_provider_turns (
+        provider_turn_id TEXT PRIMARY KEY, thread_id TEXT, provider_thread_id TEXT, ordinal INTEGER,
+        status TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_runs (
+        run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, payload_json TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_subagents (
+        subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, provider TEXT, origin TEXT,
+        status TEXT, started_at TEXT, completed_at TEXT, updated_at TEXT, payload_json TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_messages (
+        message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, updated_at TEXT,
+        search_text TEXT, payload_json TEXT
+      );
+    `);
+
+    db.prepare(`INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, NULL)`).run(
+      "th-real-agy",
+      "Release Handoff",
+      "antigravity",
+      "2026-12-03T04:50:53Z",
+    );
+    db.prepare(`INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?)`).run(
+      "pt-real-agy",
+      "th-real-agy",
+      "antigravity",
+      "idle",
+      "2026-12-03T04:50:53Z",
+      JSON.stringify({
+        nativeThreadRef: { driver: "antigravity", nativeId: parentConv },
+        contextUsage: { usedTokens: 160_186, maxTokens: 1_048_576 },
+      }),
+    );
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "node:provider:antigravity:native-item:call_165933414480050609",
+      "th-real-agy",
+      "thread:subagent:1f2ce5ceda1cd7bc",
+      "antigravity",
+      "provider_native",
+      "running",
+      "2026-12-03T04:38:04.851Z",
+      null,
+      "2026-12-03T04:38:10.000Z",
+      JSON.stringify({
+        title: "HUD GIF Renderer",
+        model: null,
+        prompt: `Render the HUD bar using ref ${unrelatedUuid}`,
+        nativeTaskRef: { driver: "antigravity", nativeId: "call_165933414480050609" },
+      }),
+    );
+    db.prepare(
+      `INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "node:provider:antigravity:native-item:call_999999999999999999",
+      "th-real-agy",
+      "thread:subagent:2a3b4c5d",
+      "antigravity",
+      "provider_native",
+      "running",
+      "2026-12-03T04:38:04.900Z",
+      null,
+      "2026-12-03T04:38:10.000Z",
+      JSON.stringify({
+        title: "Docs Checker",
+        model: null,
+        prompt: "Verify README links and screenshots",
+        nativeTaskRef: { driver: "antigravity", nativeId: "call_999999999999999999" },
+      }),
+    );
+    db.close();
+
+    const monitor = new TelemetryMonitor({
+      sqlitePath: dbPath,
+      antigravityBrainDirs: [brainDir],
+      claudeProjectsDir: path.join(dir, "empty-claude"),
+      claudeSettingsPath: path.join(dir, "missing-settings.json"),
+      codexConfigPath: path.join(dir, "missing-codex.toml"),
+      env: {},
+    });
+
+    const snap = monitor.getThreadSnapshot("th-real-agy");
+    expect(snap).not.toBeNull();
+    // Both SQLite rows enriched in place with zero duplicate transcript-only rows.
+    expect(snap?.subagents).toHaveLength(2);
+
+    const gifSub = snap?.subagents.find((s) => s.title === "HUD GIF Renderer");
+    expect(gifSub?.source).toBe("antigravity_transcript");
+    expect(gifSub?.model).toBe("gemini-4-neon-high");
+    expect(gifSub?.status).toBe("running");
+    expect(gifSub?.context?.usedTokens).toBe(157_612);
+    expect(gifSub?.context?.maxTokens).toBe(1_048_576);
+    expect(gifSub?.cumulative?.totalTokens).toBe(157_710);
+
+    const docsSub = snap?.subagents.find((s) => s.title === "Docs Checker");
+    expect(docsSub?.source).toBe("antigravity_transcript");
+    expect(docsSub?.model).toBe("gemini-4-neon-flash");
+    expect(docsSub?.context?.usedTokens).toBe(11_000);
+    expect(docsSub?.cumulative?.totalTokens).toBe(11_200);
+  });
 });

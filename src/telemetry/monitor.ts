@@ -1,6 +1,8 @@
 import {
   AntigravityTranscriptIndex,
   readAntigravityTranscriptFile,
+  type AntigravityChildRef,
+  type AntigravityTranscriptMetrics,
 } from "./antigravityTranscript.js";
 import {
   applyAutoCompactToContext,
@@ -180,6 +182,91 @@ function extractSubagentTitle(sub: SubagentRow): string {
   return sub.subagentId;
 }
 
+function extractSubagentPrompt(sub: SubagentRow): string | null {
+  if (typeof sub.payload["prompt"] === "string") {
+    const trimmed = sub.payload["prompt"].trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return null;
+}
+
+interface AntigravityChildCandidate {
+  readonly ref: AntigravityChildRef;
+  readonly parsed: AntigravityTranscriptMetrics;
+}
+
+function parseIsoMs(iso: string | null): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function promptsMatch(a: string | null, b: string | null): boolean {
+  if (!a || !b) return false;
+  const na = a.trim();
+  const nb = b.trim();
+  if (!na || !nb) return false;
+  return na === nb || na.startsWith(nb) || nb.startsWith(na);
+}
+
+function pickClosestCandidate(
+  candidates: readonly AntigravityChildCandidate[],
+  targetMs: number | null,
+  maxDeltaMs: number | null = null,
+): AntigravityChildCandidate | null {
+  if (candidates.length === 0) return null;
+  if (targetMs === null) {
+    return maxDeltaMs === null ? candidates[0]! : null;
+  }
+  let best: AntigravityChildCandidate | null = null;
+  let bestDelta = Infinity;
+  for (const c of candidates) {
+    const cMs = parseIsoMs(c.ref.startedAt ?? c.parsed.startedAt);
+    if (cMs === null) continue;
+    const delta = Math.abs(cMs - targetMs);
+    if (delta < bestDelta) {
+      bestDelta = delta;
+      best = c;
+    }
+  }
+  if (best && (maxDeltaMs === null || bestDelta <= maxDeltaMs)) {
+    return best;
+  }
+  return maxDeltaMs === null ? candidates[0]! : null;
+}
+
+function matchAntigravityCandidate(
+  sub: SubagentRow,
+  candidates: readonly AntigravityChildCandidate[],
+  claimedIds: ReadonlySet<string>,
+): AntigravityChildCandidate | null {
+  const available = candidates.filter((c) => !claimedIds.has(c.ref.conversationId.toLowerCase()));
+  if (available.length === 0) return null;
+
+  const subPrompt = extractSubagentPrompt(sub);
+  const subTitle = extractSubagentTitle(sub).trim().toLowerCase();
+  const subStartMs = parseIsoMs(sub.startedAt);
+
+  if (subPrompt) {
+    const byPrompt = available.filter(
+      (c) => promptsMatch(subPrompt, c.parsed.initialPrompt) || promptsMatch(subPrompt, c.ref.prompt),
+    );
+    if (byPrompt.length > 0) {
+      return pickClosestCandidate(byPrompt, subStartMs);
+    }
+  }
+
+  const byTitle = available.filter((c) => c.ref.title.trim().toLowerCase() === subTitle);
+  if (byTitle.length === 1) {
+    return byTitle[0]!;
+  }
+  if (byTitle.length > 1) {
+    return pickClosestCandidate(byTitle, subStartMs);
+  }
+
+  return pickClosestCandidate(available, subStartMs, 15_000);
+}
+
 export class TelemetryMonitor {
   private readonly sqlitePath: string;
   private readonly transcriptIndex: ClaudeTranscriptIndex;
@@ -283,48 +370,80 @@ export class TelemetryMonitor {
     const parentRawMax = parent.context?.rawMaxTokens ?? parent.context?.maxTokens ?? null;
     // Keep all subagents for the thread across mid-thread provider handoffs (#47140).
     const subagentRows = reader.getSubagents(threadId);
-    const subagents: AgentMetrics[] = subagentRows.map((sub) =>
-      this.readSubagent(reader, sub, parent.provider, parentRawMax),
-    );
 
-    // Discover transcript-only Antigravity subagents (#31298) with dedupe against SQLite rows.
-    const existingNativeIds = new Set<string>();
-    for (const sub of subagentRows) {
-      const nid = extractNativeTaskId(sub);
-      if (nid) existingNativeIds.add(nid.toLowerCase());
-      if (sub.childThreadId) existingNativeIds.add(sub.childThreadId.toLowerCase());
-    }
+    // Load Antigravity child transcripts once so they can enrich SQLite rows whose
+    // nativeTaskRef holds a tool-call ID (`call_...`) rather than the child conversation UUID.
+    const antigravityCandidates: AntigravityChildCandidate[] = [];
+    const seenCandidateIds = new Set<string>();
     for (const pt of parentProviderThreads) {
       if (pt.provider !== "antigravity") continue;
       const parentNativeId = extractNativeThreadId(pt);
       if (!parentNativeId) continue;
-      const childRefs = this.antigravityIndex.findChildRefs(parentNativeId);
-      for (const ref of childRefs) {
-        if (existingNativeIds.has(ref.conversationId.toLowerCase())) continue;
-        existingNativeIds.add(ref.conversationId.toLowerCase());
+      const ptMaxTokens =
+        extractContextFromProviderThread(pt)?.maxTokens ??
+        (parent.provider === "antigravity" ? parentRawMax : null);
+      for (const ref of this.antigravityIndex.findChildRefs(parentNativeId)) {
+        const key = ref.conversationId.toLowerCase();
+        if (seenCandidateIds.has(key)) continue;
         const filePath = this.antigravityIndex.findTranscript(ref.conversationId);
         if (!filePath) continue;
-        const parsed = readAntigravityTranscriptFile(
-          filePath,
-          parent.provider === "antigravity" ? parentRawMax : null,
-        );
-        if (!parsed || (!parsed.cumulative && !parsed.context)) continue;
-        subagents.push({
-          id: `antigravity-transcript:${ref.conversationId}`,
-          role: "subagent",
-          title: ref.title,
-          provider: "antigravity",
-          model: parsed.model,
-          status: ref.status,
-          origin: "provider_native",
-          context: this.applyAutoCompact("antigravity", parsed.context),
-          cumulative: parsed.cumulative,
-          source: "antigravity_transcript",
-          startedAt: parsed.startedAt ?? ref.startedAt,
-          completedAt: ref.status === "completed" ? parsed.updatedAt : null,
-          updatedAt: parsed.updatedAt,
-        });
+        const parsed = readAntigravityTranscriptFile(filePath, ptMaxTokens);
+        if (!parsed) continue;
+        seenCandidateIds.add(key);
+        antigravityCandidates.push({ ref, parsed });
       }
+    }
+
+    const claimedAntigravityIds = new Set<string>();
+    for (const sub of subagentRows) {
+      const nid = extractNativeTaskId(sub);
+      if (nid) claimedAntigravityIds.add(nid.toLowerCase());
+      if (sub.childThreadId) claimedAntigravityIds.add(sub.childThreadId.toLowerCase());
+    }
+
+    const subagents: AgentMetrics[] = subagentRows.map((sub) => {
+      const resolved = this.readSubagent(reader, sub, parent.provider, parentRawMax);
+      if (resolved.source !== "unavailable" || sub.provider !== "antigravity") {
+        return resolved;
+      }
+      const matched = matchAntigravityCandidate(sub, antigravityCandidates, claimedAntigravityIds);
+      if (!matched) return resolved;
+      claimedAntigravityIds.add(matched.ref.conversationId.toLowerCase());
+      if (!matched.parsed.cumulative && !matched.parsed.context) {
+        return resolved;
+      }
+      return {
+        ...resolved,
+        model: matched.parsed.model ?? resolved.model,
+        context: this.applyAutoCompact(sub.provider, matched.parsed.context),
+        cumulative: matched.parsed.cumulative,
+        source: "antigravity_transcript",
+        startedAt: sub.startedAt ?? matched.parsed.startedAt ?? matched.ref.startedAt,
+        updatedAt: matched.parsed.updatedAt ?? sub.updatedAt,
+      };
+    });
+
+    // Discover transcript-only Antigravity subagents (#31298) with dedupe against SQLite rows.
+    for (const { ref, parsed } of antigravityCandidates) {
+      const key = ref.conversationId.toLowerCase();
+      if (claimedAntigravityIds.has(key)) continue;
+      claimedAntigravityIds.add(key);
+      if (!parsed.cumulative && !parsed.context) continue;
+      subagents.push({
+        id: `antigravity-transcript:${ref.conversationId}`,
+        role: "subagent",
+        title: ref.title,
+        provider: "antigravity",
+        model: parsed.model,
+        status: ref.status,
+        origin: "provider_native",
+        context: this.applyAutoCompact("antigravity", parsed.context),
+        cumulative: parsed.cumulative,
+        source: "antigravity_transcript",
+        startedAt: parsed.startedAt ?? ref.startedAt,
+        completedAt: ref.status === "completed" ? parsed.updatedAt : null,
+        updatedAt: parsed.updatedAt,
+      });
     }
 
     // Smart Cache info for the active lead thread.
