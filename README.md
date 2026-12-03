@@ -26,22 +26,58 @@ When you run long threads and parallel subagents in T3 Code, it is hard to tell 
 
 ## Quick start
 
-Requires **Node.js 22.5+**, **pnpm**, and **T3 Code Desktop** (Windows, macOS, or Linux).
+Requires **Node.js 22.5+** and **T3 Code Desktop** (Windows x64/ARM64, macOS, or Linux). No `git`, `pnpm`, or local build required.
 
-### Install with an AI agent (recommended)
+### One-command prebuilt install (recommended)
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://github.com/Fireyize/ContextHUD/releases/latest/download/contexthud.mjs -OutFile "$env:TEMP\contexthud.mjs"; node "$env:TEMP\contexthud.mjs" install
+```
+
+**macOS / Linux:**
+
+```bash
+curl -fsSL https://github.com/Fireyize/ContextHUD/releases/latest/download/contexthud.mjs -o /tmp/contexthud.mjs && node /tmp/contexthud.mjs install
+```
+
+`contexthud.mjs` is a single unminified, zero-dependency file (checksums in each release's `SHA256SUMS.txt`). Running `install` downloads and SHA-256-verifies the matching release runtime, installs ContextHUD, and saves a local copy to `~/.contexthud/contexthud.mjs` for later `status`, `update`, `rollback`, and `uninstall` commands.
+
+> **Note for Windows & AI agents:** Run `install`, `rollback`, or `uninstall` directly while T3 Code is open. On Windows, ContextHUD automatically detects the `app.asar` lock, leaves T3 Code untouched until exit, and starts a silent background helper that finishes the swap and reopens T3 Code automatically when you close it. Never write custom `.cmd`/batch/PowerShell scripts or open interactive terminal windows.
+
+### Install with an AI agent
 
 Paste this prompt into T3 Code or any coding agent:
 
 ```text
 Install ContextHUD from https://github.com/Fireyize/ContextHUD into my
-T3 Code Desktop app: clone the repo (or pull if already cloned), verify
-Node.js 22.5+ and pnpm, run `pnpm install`, `pnpm build`, and
-`node dist/cli/index.js install`. Then tell me to restart T3 Code (on
-Windows, closing T3 Code lets the deferred helper finish installing and
-reopen it automatically).
+T3 Code Desktop app using the prebuilt release CLI (`contexthud.mjs` from
+the latest GitHub Release — no git clone, pnpm, or local build needed).
+Verify Node.js 22.5+, run `node <path>/contexthud.mjs install` directly
+while T3 Code is open (do not write custom .cmd/batch/PowerShell scripts or
+open terminal menus), then tell me to close T3 Code so the built-in silent
+helper can finish installing and reopen it automatically.
 ```
 
-### Manual install
+<details>
+<summary>CLI commands and building from source</summary>
+
+After installing, run any command from `~/.contexthud/contexthud.mjs` (on Windows: `%USERPROFILE%\.contexthud\contexthud.mjs`):
+
+```bash
+node ~/.contexthud/contexthud.mjs inspect --subagents  # Read-only telemetry inspector
+node ~/.contexthud/contexthud.mjs status               # Check install state, pending swaps, and shim health
+node ~/.contexthud/contexthud.mjs doctor               # Run environment and telemetry diagnostics
+node ~/.contexthud/contexthud.mjs check-update         # Check GitHub Releases without modifying files
+node ~/.contexthud/contexthud.mjs update --remote      # Download, verify SHA-256, and stage latest release
+node ~/.contexthud/contexthud.mjs disable              # Safe-mode pause without touching app.asar
+node ~/.contexthud/contexthud.mjs enable               # Re-enable after safe-mode pause
+node ~/.contexthud/contexthud.mjs rollback             # Restore stock app.asar (deferred silently on Windows if T3 is open)
+node ~/.contexthud/contexthud.mjs uninstall            # Restore stock app.asar and remove ContextHUD runtime
+```
+
+To audit or build from source (requires **pnpm**):
 
 ```bash
 git clone https://github.com/Fireyize/ContextHUD.git
@@ -49,24 +85,6 @@ cd ContextHUD
 pnpm install
 pnpm build
 node dist/cli/index.js install
-```
-
-Restart T3 Code to load the overlay.
-
-<details>
-<summary>CLI commands (inspect, status, updates, rollback)</summary>
-
-```bash
-node dist/cli/index.js inspect --subagents  # Read-only telemetry inspector (no install required)
-node dist/cli/index.js status               # Check install state, T3 version, and shim health
-node dist/cli/index.js doctor               # Run environment and telemetry diagnostics
-node dist/cli/index.js check-update         # Check GitHub Releases without modifying files
-node dist/cli/index.js update --remote      # Download, verify SHA-256, and stage latest release
-node dist/cli/index.js update               # Re-stage local runtime files after rebuilding
-node dist/cli/index.js disable              # Safe-mode pause without touching app.asar
-node dist/cli/index.js enable               # Re-enable after safe-mode pause
-node dist/cli/index.js rollback             # Restore stock app.asar immediately
-node dist/cli/index.js uninstall            # Restore stock app.asar and remove ContextHUD runtime
 ```
 
 </details>

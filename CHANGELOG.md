@@ -2,6 +2,12 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-03
+
+- Ship a single zero-dependency, unminified standalone CLI (`contexthud.mjs`) with every GitHub Release so users and AI agents can install ContextHUD with only Node.js 22.5+ (no `git`, `pnpm`, or local build required), automatically verifying SHA-256 checksums and saving a local CLI copy to `~/.contexthud/contexthud.mjs`.
+- Extend the silent Windows deferred helper to `rollback` and `uninstall`, surface pending deferred swaps in `status` and `doctor`, and clarify deferred CLI output and README guidance for Windows and AI agents.
+- Upgrade `vitest` to `4.1.12` (resolving all dev-dependency audit advisories) and configure `pnpm.supportedArchitectures` so source builds work cleanly on Windows ARM64 and Apple Silicon even under x64 pnpm.
+
 ## [0.1.3] - 2026-12-03
 
 - Rename "Bar Settings" to "Settings" and add a custom token cap input (supporting shorthand like `180k` and `1.5M`) under Context Scale.
