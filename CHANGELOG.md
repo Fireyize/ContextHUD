@@ -2,6 +2,12 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.4] - 2026-12-03
+
+- Fix missing HUD bar on idle and previously opened remote/linked chats by passively reading T3 Code's local IndexedDB thread cache (`t3code:connection-runtime`, strictly read-only), observing T3 Code's own thread snapshot HTTP responses (`/api/orchestration/threads/...`), and initializing remote thread state from incremental WebSocket events even without a prior snapshot.
+- Add dynamic composer clearance so the above-composer HUD bar never overlaps the bottom line of chat messages, and anchor above attached composer banners (such as reconnecting or pending-action bars) without fighting T3 Code's layout.
+- Fix Windows deferred install/rollback/uninstall exit waiter reliability using CIM `Win32_Process.Create` so T3 Code restarts cleanly after updates or uninstalls.
+
 ## [0.2.3] - 2026-12-03
 
 - Add passive cross-device telemetry for remote and linked environments (LAN, Tailscale, VPS, Raspberry Pi, T3 Connect) by observing T3 Code's existing WebSocket stream with zero extra network requests and nothing to install on remote devices. Local threads keep SQLite and transcript files as primary; remote threads use T3's stream plus built-in heuristics and Settings cap overrides.
