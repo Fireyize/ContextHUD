@@ -7,6 +7,12 @@ export {
   readAsarPackageJson,
   sha256File,
 } from "./asar.js";
+export {
+  detectWindowsT3Executable,
+  generateDeferredHelperSource,
+  scheduleDeferredInstall,
+  type DeferredInstallJob,
+} from "./deferred.js";
 export { detectT3Install, type DetectedT3Install } from "./detect.js";
 export {
   disableContextHud,

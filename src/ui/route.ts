@@ -3,10 +3,13 @@ export interface ParsedThreadRoute {
   readonly threadId: string;
 }
 
-const RESERVED_FIRST_SEGMENTS = new Set([
+const RESERVED_SEGMENTS = new Set([
   "settings",
   "draft",
+  "new",
   "welcome",
+  "start",
+  "onboarding",
   "connect",
   "pair",
   "projects",
@@ -22,7 +25,12 @@ function parseTwoSegmentPath(rawPath: string): ParsedThreadRoute | null {
     const environmentId = decodeURIComponent(parts[0]!);
     const threadId = decodeURIComponent(parts[1]!);
     if (!environmentId || !threadId) return null;
-    if (RESERVED_FIRST_SEGMENTS.has(environmentId)) return null;
+    if (
+      RESERVED_SEGMENTS.has(environmentId.toLowerCase()) ||
+      RESERVED_SEGMENTS.has(threadId.toLowerCase())
+    ) {
+      return null;
+    }
     return { environmentId, threadId };
   } catch {
     return null;
@@ -31,7 +39,7 @@ function parseTwoSegmentPath(rawPath: string): ParsedThreadRoute | null {
 
 /**
  * Extracts the active thread ID from T3 Code's location (`#/<environmentId>/<threadId>`
- * with a pathname fallback). Returns null on non-thread routes such as Settings.
+ * with a pathname fallback). Returns null on non-thread routes such as Settings or start screens.
  */
 export function parseActiveThreadRoute(loc: {
   readonly hash: string;

@@ -1,0 +1,20 @@
+export {
+  checkForUpdate,
+  downloadAndStageUpdate,
+  type FetchLike,
+  type StageUpdateOptions,
+  type StageUpdateResult,
+  type UpdateCheckOptions,
+  type UpdateCheckResult,
+} from "./client.js";
+export {
+  buildReleaseManifest,
+  isTrustedReleaseUrl,
+  RELEASE_RUNTIME_FILES,
+  sha256Buffer,
+  validateReleaseManifest,
+  type ReleaseFileEntry,
+  type ReleaseManifest,
+  type ReleaseRuntimeFile,
+} from "./manifest.js";
+export { compareSemver, isNewerVersion, parseSemver, type SemverVersion } from "./semver.js";

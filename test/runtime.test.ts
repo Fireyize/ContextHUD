@@ -126,13 +126,17 @@ describe("SettingsStore and shim", () => {
     expect(reloaded.get()).toEqual(updated);
     expect(normalizeSettings({ corner: "invalid" as never }).corner).toBe("composer-top");
     expect(normalizeSettings({ corner: "composer-bar" }).corner).toBe("composer-bar");
-    expect(normalizeSettings({ barSize: "lg", smartCacheStyle: "bar", showSubagentSideDock: false })).toMatchObject({
-      barSize: "lg",
+    expect(
+      normalizeSettings({ barSize: "md", showBarBreakdown: true, smartCacheStyle: "bar", showSubagentSideDock: false }),
+    ).toMatchObject({
+      barSize: "md",
+      showBarBreakdown: true,
       smartCacheStyle: "bar",
       showSubagentSideDock: false,
     });
     expect(normalizeSettings({ barSize: "huge" as never, smartCacheStyle: "weird" as never })).toMatchObject({
-      barSize: "md",
+      barSize: "lg",
+      showBarBreakdown: false,
       smartCacheStyle: "pill",
       showSubagentSideDock: true,
     });

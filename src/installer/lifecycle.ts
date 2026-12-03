@@ -13,6 +13,7 @@ import {
 } from "../shared/paths.js";
 import { resolveClaudeProjectsDir, resolveT3SqlitePath } from "../telemetry/paths.js";
 import { buildShimAsar, readAsarPackageJson, sha256File } from "./asar.js";
+import { detectWindowsT3Executable, scheduleDeferredInstall } from "./deferred.js";
 import { detectT3Install, type DetectedT3Install } from "./detect.js";
 
 const RUNTIME_FILES = ["main.cjs", "preload.cjs", "ui.js"] as const;
@@ -49,15 +50,18 @@ export interface LifecycleOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
   readonly preserveDisabled?: boolean;
+  readonly deferIfLocked?: boolean;
+  readonly relaunchOnDeferred?: boolean;
 }
 
 export interface InstallResult {
-  readonly action: "installed" | "updated";
+  readonly action: "installed" | "updated" | "deferred";
   readonly resourcesDir: string;
   readonly t3Version: string | null;
   readonly runtimeDir: string;
   readonly shimSwapped: boolean;
   readonly receipt: InstallReceipt;
+  readonly deferredRelaunchExe?: string | null;
 }
 
 export type InstallState =
@@ -212,6 +216,46 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
         fs.renameSync(tempAsar, install.appAsarPath);
         shimSwapped = true;
       } catch (error) {
+        if (isLockError(error) && options.deferIfLocked && platform === "win32") {
+          const relaunchExe =
+            options.relaunchOnDeferred !== false ? detectWindowsT3Executable(install.resourcesDir) : null;
+          scheduleDeferredInstall(
+            {
+              mode: "refresh",
+              resourcesDir: install.resourcesDir,
+              appAsarPath: install.appAsarPath,
+              originalAsarPath: install.originalAsarPath,
+              tempAsarPath: tempAsar,
+              unpackedDir: install.unpackedDir,
+              originalUnpackedDir: install.originalUnpackedDir,
+              preserveDisabled: Boolean(options.preserveDisabled),
+              version: CONTEXTHUD_VERSION,
+              t3Version: install.t3Version,
+              t3CommitHash: install.t3CommitHash,
+              createdUnpackedLink,
+              relaunchExe,
+            },
+            { env },
+          );
+          const pendingReceipt: InstallReceipt = {
+            version: CONTEXTHUD_VERSION,
+            installedAt: new Date().toISOString(),
+            resourcesDir: install.resourcesDir,
+            t3Version: install.t3Version,
+            t3CommitHash: install.t3CommitHash,
+            shimSha256: nextHash,
+            createdUnpackedLink,
+          };
+          return {
+            action: "deferred",
+            resourcesDir: install.resourcesDir,
+            t3Version: install.t3Version,
+            runtimeDir,
+            shimSwapped: false,
+            receipt: pendingReceipt,
+            deferredRelaunchExe: relaunchExe,
+          };
+        }
         fs.rmSync(tempAsar, { force: true });
         if (isLockError(error)) {
           throw new InstallError(
@@ -245,6 +289,46 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
       }
       fs.renameSync(install.appAsarPath, install.originalAsarPath);
     } catch (error) {
+      if (isLockError(error) && options.deferIfLocked && platform === "win32") {
+        const relaunchExe =
+          options.relaunchOnDeferred !== false ? detectWindowsT3Executable(install.resourcesDir) : null;
+        scheduleDeferredInstall(
+          {
+            mode: "fresh",
+            resourcesDir: install.resourcesDir,
+            appAsarPath: install.appAsarPath,
+            originalAsarPath: install.originalAsarPath,
+            tempAsarPath: tempAsar,
+            unpackedDir: install.unpackedDir,
+            originalUnpackedDir: install.originalUnpackedDir,
+            preserveDisabled: Boolean(options.preserveDisabled),
+            version: CONTEXTHUD_VERSION,
+            t3Version: install.t3Version,
+            t3CommitHash: install.t3CommitHash,
+            createdUnpackedLink,
+            relaunchExe,
+          },
+          { env },
+        );
+        const pendingReceipt: InstallReceipt = {
+          version: CONTEXTHUD_VERSION,
+          installedAt: new Date().toISOString(),
+          resourcesDir: install.resourcesDir,
+          t3Version: install.t3Version,
+          t3CommitHash: install.t3CommitHash,
+          shimSha256: sha256File(tempAsar),
+          createdUnpackedLink,
+        };
+        return {
+          action: "deferred",
+          resourcesDir: install.resourcesDir,
+          t3Version: install.t3Version,
+          runtimeDir,
+          shimSwapped: false,
+          receipt: pendingReceipt,
+          deferredRelaunchExe: relaunchExe,
+        };
+      }
       fs.rmSync(tempAsar, { force: true });
       if (isLockError(error)) {
         throw new InstallError(

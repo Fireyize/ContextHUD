@@ -16,6 +16,7 @@ import {
   type AgentMetrics,
   type ThreadSnapshot,
 } from "../telemetry/index.js";
+import { checkForUpdate, downloadAndStageUpdate } from "../updater/index.js";
 
 function formatContext(agent: AgentMetrics): string {
   if (!agent.context) return "—";
@@ -63,8 +64,9 @@ function printHelp(): void {
 
 Usage:
   contexthud inspect [--subagents] [--thread <id>] [--limit <n>] [--json]
-  contexthud install [--app-dir <path>] [--json]
-  contexthud update [--app-dir <path>] [--json]
+  contexthud install [--app-dir <path>] [--no-defer] [--no-relaunch] [--json]
+  contexthud update [--remote] [--app-dir <path>] [--no-defer] [--no-relaunch] [--json]
+  contexthud check-update [--json]
   contexthud status [--app-dir <path>] [--json]
   contexthud doctor [--app-dir <path>] [--json]
   contexthud disable
@@ -122,13 +124,73 @@ async function main(): Promise<void> {
   }
 
   try {
+    if (command === "check-update") {
+      const { status } = await checkForUpdate();
+      if (asJson) {
+        console.log(JSON.stringify(status, null, 2));
+      } else if (status.phase === "available") {
+        console.log(
+          `Update available: v${status.currentVersion} -> v${status.latestVersion} (${status.releaseUrl ?? ""})`,
+        );
+        console.log("Run `contexthud update --remote` or click Update inside T3 Code settings.");
+      } else if (status.phase === "up_to_date") {
+        console.log(`ContextHUD v${status.currentVersion} is up to date.`);
+      } else if (status.phase === "shim_required") {
+        console.log(status.error ?? `Update v${status.latestVersion} requires re-running install.`);
+      } else {
+        console.error(`Update check failed: ${status.error ?? "unknown error"}`);
+        process.exitCode = 1;
+      }
+      return;
+    }
+
+    if (command === "update" && args.includes("--remote")) {
+      const checked = await checkForUpdate();
+      if (checked.status.phase === "up_to_date") {
+        if (asJson) {
+          console.log(JSON.stringify(checked.status, null, 2));
+        } else {
+          console.log(`ContextHUD v${checked.status.currentVersion} is already up to date.`);
+        }
+        return;
+      }
+      if (checked.status.phase !== "available" || !checked.manifest) {
+        if (asJson) {
+          console.log(JSON.stringify(checked.status, null, 2));
+        } else {
+          console.error(checked.status.error ?? `Cannot update (state: ${checked.status.phase}).`);
+        }
+        process.exitCode = 1;
+        return;
+      }
+      const staged = await downloadAndStageUpdate(checked.manifest);
+      if (asJson) {
+        console.log(JSON.stringify(staged, null, 2));
+      } else {
+        console.log(`Verified and staged ContextHUD v${staged.version} into ${staged.runtimeDir}.`);
+        console.log("Restart T3 Code to load the updated overlay.");
+      }
+      return;
+    }
+
     if (command === "install" || command === "update") {
       const result = installContextHud({
         ...lifecycleOpts,
         preserveDisabled: command === "update",
+        deferIfLocked: !args.includes("--no-defer"),
+        relaunchOnDeferred: !args.includes("--no-relaunch"),
       });
       if (asJson) {
         console.log(JSON.stringify(result, null, 2));
+      } else if (result.action === "deferred") {
+        console.log(
+          `ContextHUD staged for T3 Code ${result.t3Version ?? "unknown"} (${result.resourcesDir}).`,
+        );
+        console.log(
+          result.deferredRelaunchExe
+            ? "Close T3 Code now — ContextHUD will finish installing and reopen T3 Code automatically."
+            : "Close T3 Code now — ContextHUD will finish installing automatically once T3 Code exits.",
+        );
       } else {
         console.log(
           `ContextHUD ${result.action} for T3 Code ${result.t3Version ?? "unknown"} (${result.resourcesDir}).`,

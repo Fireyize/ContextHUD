@@ -27,7 +27,7 @@ When you run long threads and parallel subagents in T3 Code, it is hard to tell 
 - **Live subagents side dock.** Tracks running and completed subagents across Claude, Codex, Antigravity, and OpenCode—even across mid-thread provider handoffs—with expandable uncached, cached, cache-create, and output token breakdowns.
 - **Customizable composer or corner placement.** Docks cleanly above the T3 Code composer or floats in any screen corner with configurable bar height, toggles, and a one-click `/compact` shortcut, isolated in a Shadow DOM without mutating T3 Code's React tree.
 - **Resets cleanly on `/clear` and compaction.** Detects conversation resets and clears stale occupancy immediately while preserving cumulative thread token totals across the session.
-- **Non-destructive install and safe rollback.** Uses a fail-open Electron bootstrap shim that keeps T3 Code's stock `app.asar` intact as `_app.asar`, with instant `disable`/`enable` safe mode plus `status`, `doctor`, `rollback`, and `uninstall` commands.
+- **Non-destructive install and verified manual updates.** Uses a fail-open Electron bootstrap shim that keeps T3 Code's stock `app.asar` intact as `_app.asar`, finishes Windows installs cleanly on close, and includes a SHA-256 verified manual Update button in HUD settings (never auto-updates in the background).
 - **Read-only CLI inspector.** Query recent threads, active subagents, or JSON telemetry snapshots straight from your terminal with `contexthud inspect` without installing the overlay.
 
 ## Quick start
@@ -40,11 +40,11 @@ Copy this prompt into T3 Code or any coding agent:
 
 ```text
 Install ContextHUD from https://github.com/Fireyize/ContextHUD into my
-T3 Code Desktop app: clone the repo (or pull if already cloned), check
-that Node.js 22.5+ and pnpm are installed, run `pnpm install`,
-`pnpm build`, `node dist/cli/index.js install`, and `doctor`. If Windows
-reports `APP_LOCKED` because T3 Code is running, give me the one-line
-command to run after I close T3 Code; otherwise tell me to restart T3 Code.
+T3 Code Desktop app: clone the repo (or pull if already cloned), verify
+Node.js 22.5+ and pnpm, run `pnpm install`, `pnpm build`, and
+`node dist/cli/index.js install`. Then tell me to restart T3 Code (on
+Windows, closing T3 Code lets the deferred helper finish installing and
+reopen it automatically).
 ```
 
 ### Manual install
@@ -66,13 +66,15 @@ node dist/cli/index.js inspect --subagents
 Useful lifecycle commands:
 
 ```bash
-node dist/cli/index.js status      # Check install state, T3 version, and shim health
-node dist/cli/index.js doctor      # Run environment and telemetry diagnostics
-node dist/cli/index.js update      # Re-stage runtime files after rebuilding
-node dist/cli/index.js disable     # Safe-mode pause without touching app.asar
-node dist/cli/index.js enable      # Re-enable after safe-mode pause
-node dist/cli/index.js rollback    # Restore stock app.asar immediately
-node dist/cli/index.js uninstall   # Restore stock app.asar and remove ContextHUD runtime
+node dist/cli/index.js status          # Check install state, T3 version, and shim health
+node dist/cli/index.js doctor          # Run environment and telemetry diagnostics
+node dist/cli/index.js check-update    # Check GitHub Releases without modifying files
+node dist/cli/index.js update --remote # Download, verify SHA-256, and stage latest release
+node dist/cli/index.js update          # Re-stage local runtime files after rebuilding
+node dist/cli/index.js disable         # Safe-mode pause without touching app.asar
+node dist/cli/index.js enable          # Re-enable after safe-mode pause
+node dist/cli/index.js rollback        # Restore stock app.asar immediately
+node dist/cli/index.js uninstall       # Restore stock app.asar and remove ContextHUD runtime
 ```
 
 See [NOTICE](NOTICE) for third-party acknowledgements and [LICENSE](LICENSE) for MIT license terms.

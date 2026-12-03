@@ -1,6 +1,9 @@
 import type { ThreadSnapshot } from "../telemetry/types.js";
 
 export const CONTEXTHUD_VERSION = "0.1.0";
+export const CONTEXTHUD_SHIM_VERSION = 1;
+export const CONTEXTHUD_REPO = "Fireyize/ContextHUD";
+export const DEFAULT_UPDATE_MANIFEST_URL = `https://github.com/${CONTEXTHUD_REPO}/releases/latest/download/manifest.json`;
 
 export const VIRTUAL_ROUTES = {
   uiScript: "/__contexthud/ui.js",
@@ -14,6 +17,11 @@ export const IPC_CHANNELS = {
   getSettings: "contexthud:get-settings",
   setSettings: "contexthud:set-settings",
   snapshotUpdate: "contexthud:snapshot-update",
+  getUpdateStatus: "contexthud:get-update-status",
+  checkUpdate: "contexthud:check-update",
+  applyUpdate: "contexthud:apply-update",
+  relaunchApp: "contexthud:relaunch-app",
+  updateStatus: "contexthud:update-status",
 } as const;
 
 export const ALLOWED_INVOKE_CHANNELS = new Set<string>([
@@ -23,9 +31,16 @@ export const ALLOWED_INVOKE_CHANNELS = new Set<string>([
   IPC_CHANNELS.unsubscribe,
   IPC_CHANNELS.getSettings,
   IPC_CHANNELS.setSettings,
+  IPC_CHANNELS.getUpdateStatus,
+  IPC_CHANNELS.checkUpdate,
+  IPC_CHANNELS.applyUpdate,
+  IPC_CHANNELS.relaunchApp,
 ]);
 
-export const ALLOWED_EVENT_CHANNELS = new Set<string>([IPC_CHANNELS.snapshotUpdate]);
+export const ALLOWED_EVENT_CHANNELS = new Set<string>([
+  IPC_CHANNELS.snapshotUpdate,
+  IPC_CHANNELS.updateStatus,
+]);
 
 export type OverlayCorner =
   | "composer-top"
@@ -44,6 +59,7 @@ export interface OverlaySettings {
   readonly corner: OverlayCorner;
   readonly barSize: BarSize;
   readonly showTokenCount: boolean;
+  readonly showBarBreakdown: boolean;
   readonly showSmartCache: boolean;
   readonly smartCacheStyle: SmartCacheStyle;
   readonly showCompactButton: boolean;
@@ -59,8 +75,9 @@ export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
   enabled: true,
   expanded: false,
   corner: "composer-top",
-  barSize: "md",
+  barSize: "lg",
   showTokenCount: true,
+  showBarBreakdown: false,
   showSmartCache: true,
   smartCacheStyle: "pill",
   showCompactButton: false,
@@ -77,6 +94,27 @@ export interface SnapshotUpdateEvent {
   readonly snapshot: ThreadSnapshot | null;
 }
 
+export type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "staged"
+  | "shim_required"
+  | "error";
+
+export interface UpdateStatus {
+  readonly phase: UpdatePhase;
+  readonly currentVersion: string;
+  readonly latestVersion: string | null;
+  readonly releaseUrl: string | null;
+  readonly notes: string | null;
+  readonly checkedAt: number | null;
+  readonly error: string | null;
+  readonly minShimVersion: number | null;
+}
+
 export interface ContextHudBridge {
   readonly version: string;
   getSnapshot(threadId: string): Promise<ThreadSnapshot | null>;
@@ -86,4 +124,9 @@ export interface ContextHudBridge {
   getSettings(): Promise<OverlaySettings>;
   setSettings(patch: Partial<OverlaySettings>): Promise<OverlaySettings>;
   onSnapshotUpdate(callback: (event: SnapshotUpdateEvent) => void): () => void;
+  getUpdateStatus?(): Promise<UpdateStatus>;
+  checkForUpdates?(): Promise<UpdateStatus>;
+  applyUpdate?(): Promise<UpdateStatus>;
+  relaunchApp?(): Promise<void>;
+  onUpdateStatus?(callback: (status: UpdateStatus) => void): () => void;
 }

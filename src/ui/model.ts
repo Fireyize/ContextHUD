@@ -49,6 +49,8 @@ export interface AgentRowViewModel {
   readonly contextLabel: string;
   readonly contextDetail: string;
   readonly contextPercent: number | null;
+  readonly usedTokens: number | null;
+  readonly maxTokens: number | null;
   readonly autoCompactNote: string | null;
   readonly severity: ContextSeverity;
   readonly cumulativeLabel: string;
@@ -61,6 +63,7 @@ export interface AgentRowViewModel {
 
 export interface OverlayViewModel {
   readonly hasThread: boolean;
+  readonly hasTelemetry: boolean;
   readonly title: string;
   readonly provider: string;
   readonly totalTokensLabel: string;
@@ -68,6 +71,8 @@ export interface OverlayViewModel {
   readonly leadContextLabel: string;
   readonly leadContextDetail: string;
   readonly leadContextPercent: number | null;
+  readonly leadUsedTokens: number | null;
+  readonly leadMaxTokens: number | null;
   readonly leadAutoCompactNote: string | null;
   readonly leadSeverity: ContextSeverity;
   readonly activeAgentCount: number;
@@ -209,9 +214,9 @@ export function buildSmartCacheViewModel(
           compactTimer: remainingText,
           statusLabel,
           badgeLabel,
-          explainTitle: "Prompt cache warming up",
+          explainTitle: "Prompt cache warming",
           explainDetail: `Cached for ${remainingText} · next turn reuses`,
-          pillTitle: `Prompt cache warming up · valid for ${remainingText} (${badgeLabel})`,
+          pillTitle: `Prompt cache warming · valid for ${remainingText} (${badgeLabel})`,
         };
       }
 
@@ -226,10 +231,10 @@ export function buildSmartCacheViewModel(
         statusLabel,
         badgeLabel,
         explainTitle:
-          state === "cooling" ? "Prompt cache expiring soon" : "Prompt cache active",
+          state === "cooling" ? "Cache expiring soon" : "Prompt cache active",
         explainDetail:
           state === "cooling"
-            ? `Send within ${remainingText} to keep warm`
+            ? `Send within ${remainingText} to stay warm`
             : `${hitPct} reused · ${statusLabel}`,
         pillTitle: `Prompt cache ${state === "cooling" ? "expiring soon" : "active"}: ${hitPct} hit · ${statusLabel} (${badgeLabel})`,
       };
@@ -260,9 +265,9 @@ export function buildSmartCacheViewModel(
       compactTimer: ago,
       statusLabel: ago ? `${ago} ago` : "Turn 1",
       badgeLabel: "Live",
-      explainTitle: "Prompt cache warming up",
+      explainTitle: "Prompt cache warming",
       explainDetail: "No cached reads yet · next turn reuses",
-      pillTitle: "Prompt cache warming up · no cached reads yet",
+      pillTitle: "Prompt cache warming · no cached reads yet",
     };
   }
 
@@ -366,6 +371,8 @@ function buildAgentRow(agent: AgentMetrics, settings: OverlaySettings): AgentRow
     contextLabel: ctx.label,
     contextDetail: ctx.detail,
     contextPercent: ctx.percent,
+    usedTokens: effectiveContext ? effectiveContext.usedTokens : null,
+    maxTokens: effectiveContext ? effectiveContext.maxTokens : null,
     autoCompactNote: ctx.autoCompactNote,
     severity: getContextSeverity(effectiveContext, settings),
     cumulativeLabel: agent.cumulative ? formatTokens(agent.cumulative.totalTokens) : "—",
@@ -385,6 +392,7 @@ export function buildOverlayViewModel(
   if (!snapshot) {
     return {
       hasThread: false,
+      hasTelemetry: false,
       title: "No active thread",
       provider: "",
       totalTokensLabel: "—",
@@ -392,6 +400,8 @@ export function buildOverlayViewModel(
       leadContextLabel: "—",
       leadContextDetail: "Open a thread to inspect live usage",
       leadContextPercent: null,
+      leadUsedTokens: null,
+      leadMaxTokens: null,
       leadAutoCompactNote: null,
       leadSeverity: "unknown",
       activeAgentCount: 0,
@@ -407,6 +417,11 @@ export function buildOverlayViewModel(
   }
 
   const parentRow = buildAgentRow(snapshot.parent, settings);
+  const hasTelemetry = Boolean(
+    snapshot.parent.context !== null ||
+      snapshot.parent.cumulative !== null ||
+      snapshot.subagents.length > 0,
+  );
   const subagentRows = snapshot.subagents
     .map((sub) => buildAgentRow(sub, settings))
     .sort((a, b) => Number(b.isActive) - Number(a.isActive));
@@ -423,6 +438,7 @@ export function buildOverlayViewModel(
 
   return {
     hasThread: true,
+    hasTelemetry,
     title: snapshot.title,
     provider: snapshot.provider,
     totalTokensLabel: snapshot.totals ? formatTokens(snapshot.totals.totalTokens) : "—",
@@ -430,6 +446,8 @@ export function buildOverlayViewModel(
     leadContextLabel: parentRow.contextLabel,
     leadContextDetail: parentRow.contextDetail,
     leadContextPercent: parentRow.contextPercent,
+    leadUsedTokens: parentRow.usedTokens,
+    leadMaxTokens: parentRow.maxTokens,
     leadAutoCompactNote: parentRow.autoCompactNote,
     leadSeverity: parentRow.severity,
     activeAgentCount: snapshot.activeAgentCount,

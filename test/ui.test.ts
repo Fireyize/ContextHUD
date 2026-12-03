@@ -12,7 +12,11 @@ describe("parseActiveThreadRoute", () => {
       threadId: "thread-123",
     });
     expect(parseActiveThreadRoute({ hash: "#/settings/general", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "#/env-local/settings", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "#/env-local/draft", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "#/env-local/new", pathname: "/" })).toBeNull();
     expect(parseActiveThreadRoute({ hash: "#/welcome/start", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "", pathname: "/settings" })).toBeNull();
     expect(parseActiveThreadRoute({ hash: "", pathname: "/env-1/thread-abc" })).toEqual({
       environmentId: "env-1",
       threadId: "thread-abc",
@@ -116,6 +120,9 @@ describe("buildOverlayViewModel", () => {
 
     const vm = buildOverlayViewModel(snapshot, DEFAULT_OVERLAY_SETTINGS);
     expect(vm.hasThread).toBe(true);
+    expect(vm.hasTelemetry).toBe(true);
+    expect(vm.leadUsedTokens).toBe(150_000);
+    expect(vm.leadMaxTokens).toBe(200_000);
     expect(vm.leadSeverity).toBe("warn");
     expect(vm.leadContextLabel).toBe("75%");
     expect(vm.totalTokensLabel).toBe("1.75M");
@@ -192,5 +199,37 @@ describe("buildOverlayViewModel", () => {
     expect(cold?.state).toBe("cold");
     expect(cold?.pillLabel).toBe("Cache cold");
     expect(cold?.compactTimer).toBe("");
+  });
+
+  it("marks empty threads without telemetry so the overlay stays hidden on start screens", () => {
+    const emptySnapshot: ThreadSnapshot = {
+      threadId: "t-empty",
+      title: "New thread",
+      provider: "claudeAgent",
+      updatedAt: "2026-12-03T01:00:00Z",
+      parent: {
+        id: "t-empty",
+        role: "parent",
+        title: "New thread",
+        provider: "claudeAgent",
+        model: null,
+        status: "idle",
+        origin: null,
+        context: null,
+        cumulative: null,
+        source: "unavailable",
+        startedAt: null,
+        completedAt: null,
+        updatedAt: null,
+      },
+      subagents: [],
+      totals: null,
+      activeAgentCount: 0,
+      totalAgentCount: 1,
+    };
+
+    const vm = buildOverlayViewModel(emptySnapshot, DEFAULT_OVERLAY_SETTINGS);
+    expect(vm.hasThread).toBe(true);
+    expect(vm.hasTelemetry).toBe(false);
   });
 });

@@ -1,11 +1,14 @@
 import {
+  CONTEXTHUD_VERSION,
   DEFAULT_OVERLAY_SETTINGS,
   type BarSize,
   type OverlayCorner,
   type OverlaySettings,
   type SmartCacheStyle,
   type ContextHudBridge,
+  type UpdateStatus,
 } from "../shared/contract.js";
+import { formatRatio, formatTokens } from "../telemetry/math.js";
 import type { ThreadSnapshot } from "../telemetry/types.js";
 import { LUCIDE_ICONS, renderContextRing, renderProviderIcon } from "./icons.js";
 import {
@@ -32,6 +35,8 @@ const COMPOSER_EDITOR_SELECTOR =
   '.composer-tiptap [contenteditable="true"], [data-chat-composer-form] [contenteditable="true"], .composer-tiptap';
 
 type PopoverMode = "none" | "details" | "settings";
+type PopoverAlign = "cursor" | "center" | "end";
+type PopoverTrigger = "bar" | "cache" | "sub" | null;
 
 function escapeHtml(text: string): string {
   return text
@@ -53,7 +58,7 @@ function getCacheIcon(state: SmartCacheViewModel["state"]): string {
 
 function renderCachePill(sc: SmartCacheViewModel, interactive = true): string {
   const tag = interactive ? "button" : "span";
-  const attrs = interactive ? ` type="button" data-action="toggle-details"` : "";
+  const attrs = interactive ? ` type="button" data-action="toggle-details" data-trigger="cache"` : "";
   const sepHidden = sc.compactTimer.length === 0 ? ` style="display:none"` : "";
 
   return `
@@ -74,8 +79,8 @@ function renderBreakdownBars(agent: AgentRowViewModel, compact = false): string 
   const stackedHtml = !compact
     ? `<div class="stacked-bar" title="Cumulative token mix">
          ${agent.breakdownBars
-           .filter((b) => b.percent > 0)
-           .map((b) => `<div class="seg-${b.kind}" style="width:${b.percent}%"></div>`)
+           .filter((b) => b.rawTokens > 0)
+           .map((b) => `<div class="stacked-seg seg-${b.kind}" style="width:${Math.max(1, b.percent)}%"></div>`)
            .join("")}
        </div>`
     : "";
@@ -83,10 +88,10 @@ function renderBreakdownBars(agent: AgentRowViewModel, compact = false): string 
   const rowsHtml = agent.breakdownBars
     .map(
       (b) => `
-        <div class="bk-row${compact ? " compact" : ""}">
+        <div class="bk-row${compact ? " compact" : ""}" data-zero="${b.rawTokens === 0}">
           <span class="bk-label"><span class="bk-dot seg-${b.kind}"></span>${escapeHtml(b.label)}</span>
-          <div class="bk-track"><div class="bk-fill seg-${b.kind}" style="width:${b.percent}%"></div></div>
-          <span class="bk-val num">${escapeHtml(b.value)}<span class="bk-pct">${b.percent}%</span></span>
+          <div class="bk-track"><div class="bk-fill seg-${b.kind}" data-nonzero="${b.rawTokens > 0}" style="width:${b.percent}%"></div></div>
+          <span class="bk-val num"><span>${escapeHtml(b.value)}</span><span class="bk-pct">${b.percent}%</span></span>
         </div>
       `,
     )
@@ -95,20 +100,85 @@ function renderBreakdownBars(agent: AgentRowViewModel, compact = false): string 
   return `${stackedHtml}<div class="breakdown-list">${rowsHtml}</div>`;
 }
 
-function renderCacheExplain(sc: SmartCacheViewModel): string {
+function renderLeadBarFill(
+  vm: OverlayViewModel,
+  settings: OverlaySettings,
+  pctWidth: number,
+  withDataAttr: boolean,
+): string {
+  const attr = withDataAttr ? " data-lead-bar" : "";
+  const nonZero = settings.showBarBreakdown
+    ? (vm.parent?.breakdownBars.filter((b) => b.rawTokens > 0) ?? [])
+    : [];
+
+  if (nonZero.length > 0) {
+    const segs = nonZero
+      .map(
+        (b) =>
+          `<div class="bar-seg seg-${b.kind}" style="flex:${b.rawTokens} 1 0%" title="${escapeHtml(`${b.label}: ${b.value} (${b.percent}%)`)}"></div>`,
+      )
+      .join("");
+    return `<div class="bar-fill"${attr} data-severity="${vm.leadSeverity}" data-breakdown="true" style="width:${pctWidth}%">${segs}</div>`;
+  }
+
+  return `<div class="bar-fill"${attr} data-severity="${vm.leadSeverity}" style="width:${pctWidth}%"></div>`;
+}
+
+function renderCacheFooter(sc: SmartCacheViewModel): string {
+  const sepHidden = sc.statusLabel.length === 0 ? ` style="display:none"` : "";
   return `
-    <div class="cache-explain" data-cache-state="${sc.state}" title="${escapeHtml(sc.pillTitle)}">
-      <span class="cache-explain-title" data-cache-explain-title>${escapeHtml(sc.explainTitle)}</span>
-      <span class="muted num" data-cache-explain-detail>${escapeHtml(sc.explainDetail)}</span>
+    <div class="cache-footer" data-cache-state="${sc.state}" title="${escapeHtml(sc.pillTitle)}">
+      <span class="cache-footer-left">
+        <span class="cache-footer-icon" data-cache-icon>${getCacheIcon(sc.state)}</span>
+        <span class="cache-footer-label num" data-cache-label>${escapeHtml(sc.pillLabel)}</span>
+        <span class="cache-pill-sep" data-cache-footer-sep${sepHidden}>·</span>
+        <span class="num" data-cache-status>${escapeHtml(sc.statusLabel)}</span>
+      </span>
+      <span class="cache-footer-ttl num">${escapeHtml(sc.badgeLabel)}</span>
+    </div>
+  `;
+}
+
+function renderCompletedSubagentRow(agent: AgentRowViewModel, isExpanded: boolean): string {
+  const miniBar =
+    agent.contextPercent !== null
+      ? `<div class="bar-track sub-mini-track" data-severity="${agent.severity}"><div class="bar-fill" data-severity="${agent.severity}" style="width:${agent.contextPercent}%"></div></div>`
+      : "";
+  const primaryMetric =
+    agent.contextPercent !== null ? agent.contextLabel : agent.cumulativeLabel;
+
+  return `
+    <div class="sub-done-row">
+      <button class="sub-done-row-btn" type="button" data-action="toggle-agent" data-agent-id="${escapeHtml(agent.id)}" aria-expanded="${isExpanded}" title="${escapeHtml(`${agent.title} · ${agent.contextDetail} · ${agent.cumulativeLabel} total`)}">
+        <span class="sub-done-left">
+          ${renderProviderIcon(agent.provider, 11)}
+          <span class="agent-title-text">${escapeHtml(agent.title)}</span>
+        </span>
+        <span class="sub-done-right num">
+          ${miniBar}
+          <span>${escapeHtml(primaryMetric)}</span>
+          <span class="chev" data-open="${isExpanded}">${LUCIDE_ICONS.chevronRight}</span>
+        </span>
+      </button>
+      <div class="sub-collapse" data-agent-collapse="${escapeHtml(agent.id)}" data-open="${isExpanded}">
+        <div class="sub-collapse-inner">
+          <div class="agent-detail">
+            <div class="detail-meta">
+              <span>${escapeHtml(agent.model)}</span>
+              <span class="num">${agent.cumulativeLabel} tot${agent.requestCount !== null ? ` · ${agent.requestCount}t` : ""}</span>
+            </div>
+            ${renderBreakdownBars(agent, true)}
+          </div>
+        </div>
+      </div>
     </div>
   `;
 }
 
 function renderAgentRow(agent: AgentRowViewModel, isExpanded: boolean): string {
-  const chevron = isExpanded ? LUCIDE_ICONS.chevronDown : LUCIDE_ICONS.chevronRight;
   const barHtml =
     agent.contextPercent !== null
-      ? `<div class="bar-track sub-track"><div class="bar-fill" data-severity="${agent.severity}" style="width:${agent.contextPercent}%"></div></div>`
+      ? `<div class="bar-track sub-track" data-severity="${agent.severity}"><div class="bar-fill" data-severity="${agent.severity}" style="width:${agent.contextPercent}%"></div></div>`
       : "";
   const pulseHtml = agent.isActive ? `<span class="pulse-dot" title="Running"></span>` : "";
 
@@ -125,22 +195,22 @@ function renderAgentRow(agent: AgentRowViewModel, isExpanded: boolean): string {
             <span>${escapeHtml(agent.contextLabel)}</span>
             <span class="muted">·</span>
             <span class="muted">${escapeHtml(agent.cumulativeLabel)}</span>
-            <span class="muted">${chevron}</span>
+            <span class="muted chev" data-open="${isExpanded}">${LUCIDE_ICONS.chevronRight}</span>
           </div>
         </div>
         ${barHtml}
       </button>
-      ${
-        isExpanded
-          ? `<div class="agent-detail">
-               <div class="detail-meta">
-                 <span>${escapeHtml(agent.model)}</span>
-                 <span class="num">${agent.requestCount !== null ? `${agent.requestCount} turns · ` : ""}${escapeHtml(agent.sourceLabel)}</span>
-               </div>
-               ${renderBreakdownBars(agent, true)}
-             </div>`
-          : ""
-      }
+      <div class="sub-collapse" data-agent-collapse="${escapeHtml(agent.id)}" data-open="${isExpanded}">
+        <div class="sub-collapse-inner">
+          <div class="agent-detail">
+            <div class="detail-meta">
+              <span>${escapeHtml(agent.model)}</span>
+              <span class="num">${agent.requestCount !== null ? `${agent.requestCount} turns · ` : ""}${escapeHtml(agent.sourceLabel)}</span>
+            </div>
+            ${renderBreakdownBars(agent, true)}
+          </div>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -149,7 +219,7 @@ function renderDockAgentItem(agent: AgentRowViewModel, isExpanded: boolean): str
   const pulseHtml = agent.isActive ? `<span class="pulse-dot" title="Running"></span>` : "";
   const barHtml =
     agent.contextPercent !== null
-      ? `<div class="bar-track sub-track"><div class="bar-fill" data-severity="${agent.severity}" style="width:${agent.contextPercent}%"></div></div>`
+      ? `<div class="bar-track sub-track" data-severity="${agent.severity}"><div class="bar-fill" data-severity="${agent.severity}" style="width:${agent.contextPercent}%"></div></div>`
       : "";
   const pctColor =
     agent.severity === "critical"
@@ -159,7 +229,7 @@ function renderDockAgentItem(agent: AgentRowViewModel, isExpanded: boolean): str
         : "";
 
   return `
-    <div class="sub-dock-item" data-done="${!agent.isActive}">
+    <div class="sub-dock-item">
       <button class="sub-dock-item-btn" type="button" data-action="toggle-agent" data-agent-id="${escapeHtml(agent.id)}" aria-expanded="${isExpanded}">
         <div class="agent-top">
           <div class="agent-name" title="${escapeHtml(agent.title)}">
@@ -175,19 +245,38 @@ function renderDockAgentItem(agent: AgentRowViewModel, isExpanded: boolean): str
           <span>${escapeHtml(agent.cumulativeLabel)} tot</span>
         </div>
       </button>
-      ${
-        isExpanded
-          ? `<div class="agent-detail">
-               <div class="detail-meta">
-                 <span>${escapeHtml(agent.model)}</span>
-                 <span class="num">${agent.requestCount !== null ? `${agent.requestCount} turns` : escapeHtml(agent.sourceLabel)}</span>
-               </div>
-               ${renderBreakdownBars(agent, true)}
-             </div>`
-          : ""
-      }
+      <div class="sub-collapse" data-agent-collapse="${escapeHtml(agent.id)}" data-open="${isExpanded}">
+        <div class="sub-collapse-inner">
+          <div class="agent-detail">
+            <div class="detail-meta">
+              <span>${escapeHtml(agent.model)}</span>
+              <span class="num">${agent.requestCount !== null ? `${agent.requestCount} turns` : escapeHtml(agent.sourceLabel)}</span>
+            </div>
+            ${renderBreakdownBars(agent, true)}
+          </div>
+        </div>
+      </div>
     </div>
   `;
+}
+
+function computeSubDockDataSig(vm: OverlayViewModel): string {
+  const serialize = (a: AgentRowViewModel): string =>
+    [
+      a.id,
+      a.isActive ? "1" : "0",
+      a.provider,
+      a.title,
+      a.model,
+      a.severity,
+      a.contextPercent ?? "",
+      a.contextLabel,
+      a.contextDetail,
+      a.cumulativeLabel,
+      a.requestCount ?? "",
+      a.breakdownBars.map((b) => `${b.kind}:${b.rawTokens}:${b.percent}`).join(","),
+    ].join("~");
+  return `${vm.runningSubagents.map(serialize).join("|")}||${vm.completedSubagents.map(serialize).join("|")}`;
 }
 
 function renderSubagentsSideDock(
@@ -197,38 +286,66 @@ function renderSubagentsSideDock(
 ): string {
   if (!vm.hasThread || vm.subagents.length === 0) return "";
 
-  const headerRight =
-    vm.runningSubagents.length > 0
-      ? `<span class="sub-dock-live num"><span class="pulse-dot"></span>${vm.runningSubagents.length} live</span>`
-      : `<span class="num">${vm.subagents.length} total</span>`;
+  const hasRunning = vm.runningSubagents.length > 0;
 
-  const runningHtml = vm.runningSubagents
+  if (!hasRunning) {
+    return `
+      <div class="sub-dock-card" data-dock-mode="done-only" data-expanded="${completedOpen}" aria-label="Thread subagents">
+        <button class="sub-dock-head sub-dock-head-btn" type="button" data-action="toggle-completed" aria-expanded="${completedOpen}">
+          <span class="sub-dock-head-left">
+            ${LUCIDE_ICONS.layers}
+            <span>Subagents</span>
+          </span>
+          <span class="sub-dock-head-right num">
+            <span>${vm.completedSubagents.length} done</span>
+            <span class="chev-up" data-open="${completedOpen}">${LUCIDE_ICONS.chevronDown}</span>
+          </span>
+        </button>
+        <div class="sub-collapse" data-completed-collapse data-open="${completedOpen}">
+          <div class="sub-collapse-inner">
+            <div class="sub-dock-body">
+              <div class="sub-done-list">
+                ${vm.completedSubagents.map((s) => renderCompletedSubagentRow(s, expandedAgents.has(s.id))).join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const runningHtml = `<div class="sub-dock-live-list">${vm.runningSubagents
     .map((s) => renderDockAgentItem(s, expandedAgents.has(s.id)))
-    .join("");
+    .join("")}</div>`;
 
   const completedHtml =
     vm.completedSubagents.length > 0
-      ? `<button class="accordion-btn" type="button" data-action="toggle-completed" aria-expanded="${completedOpen}">
+      ? `<button class="sub-section-toggle" type="button" data-action="toggle-completed" aria-expanded="${completedOpen}">
            <span class="accordion-left">
-             ${completedOpen ? LUCIDE_ICONS.chevronDown : LUCIDE_ICONS.chevronRight}
+             <span class="chev" data-open="${completedOpen}">${LUCIDE_ICONS.chevronRight}</span>
              <span>Completed</span>
            </span>
            <span class="num">${vm.completedSubagents.length}</span>
          </button>
-         ${
-           completedOpen
-             ? vm.completedSubagents
-                 .map((s) => renderDockAgentItem(s, expandedAgents.has(s.id)))
-                 .join("")
-             : ""
-         }`
+         <div class="sub-collapse" data-completed-collapse data-open="${completedOpen}">
+           <div class="sub-collapse-inner">
+             <div class="sub-done-list">
+               ${vm.completedSubagents
+                 .map((s) => renderCompletedSubagentRow(s, expandedAgents.has(s.id)))
+                 .join("")}
+             </div>
+           </div>
+         </div>`
       : "";
 
   return `
-    <div class="sub-dock-card" aria-label="Thread subagents">
+    <div class="sub-dock-card" data-dock-mode="live" data-expanded="true" aria-label="Thread subagents">
       <div class="sub-dock-head">
-        <span>Subagents</span>
-        ${headerRight}
+        <span class="sub-dock-head-left">
+          ${LUCIDE_ICONS.layers}
+          <span>Subagents</span>
+        </span>
+        <span class="sub-dock-live num"><span class="pulse-dot"></span>${vm.runningSubagents.length} live</span>
       </div>
       <div class="sub-dock-body">
         ${runningHtml}
@@ -238,7 +355,72 @@ function renderSubagentsSideDock(
   `;
 }
 
-function renderSettingsPopover(settings: OverlaySettings): string {
+function hasPendingUpdateBadge(status: UpdateStatus): boolean {
+  return status.phase === "available" || status.phase === "staged";
+}
+
+function renderUpdateSection(status: UpdateStatus, supported: boolean): string {
+  if (!supported) return "";
+
+  let subText = "Manual check · never auto-updates";
+  let tone = "";
+  let actionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Check</span></button>`;
+
+  if (status.phase === "checking") {
+    subText = "Checking GitHub Releases…";
+    actionHtml = `<button class="update-btn" type="button" disabled>Checking…</button>`;
+  } else if (status.phase === "up_to_date") {
+    subText = "You are on the latest release";
+    tone = "ok";
+    actionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Check</span></button>`;
+  } else if (status.phase === "available" && status.latestVersion) {
+    subText = `v${status.latestVersion} available`;
+    tone = "ok";
+    actionHtml = `<button class="update-btn primary" type="button" data-action="apply-update">${LUCIDE_ICONS.download}<span>Update</span></button>`;
+  } else if (status.phase === "downloading") {
+    subText = status.latestVersion ? `Downloading & verifying v${status.latestVersion}…` : "Downloading update…";
+    actionHtml = `<button class="update-btn primary" type="button" disabled>Updating…</button>`;
+  } else if (status.phase === "staged" && status.latestVersion) {
+    subText = `v${status.latestVersion} verified · restart to apply`;
+    tone = "ok";
+    actionHtml = `<button class="update-btn primary" type="button" data-action="relaunch-app">${LUCIDE_ICONS.refresh}<span>Restart</span></button>`;
+  } else if (status.phase === "shim_required" && status.latestVersion) {
+    subText = `v${status.latestVersion} needs installer re-run`;
+    tone = "err";
+    const href = status.releaseUrl || `${GITHUB_URL}/releases/latest`;
+    actionHtml = `<a class="update-btn" href="${escapeHtml(href)}" target="_blank" rel="noreferrer">Release</a>`;
+  } else if (status.phase === "error") {
+    subText = status.error || "Update check failed";
+    tone = "err";
+    actionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Retry</span></button>`;
+  }
+
+  const releaseLinkHtml =
+    status.releaseUrl && (status.phase === "available" || status.phase === "staged")
+      ? `<a class="update-link" href="${escapeHtml(status.releaseUrl)}" target="_blank" rel="noreferrer">View release notes</a>`
+      : "";
+
+  return `
+        <div class="settings-group">
+          <div class="settings-group-title">Updates</div>
+          <div class="settings-card">
+            <div class="update-row">
+              <div class="update-meta">
+                <span class="update-title">ContextHUD <span class="update-ver num">v${escapeHtml(status.currentVersion)}</span></span>
+                <span class="update-sub"${tone ? ` data-tone="${tone}"` : ""} title="${escapeHtml(subText)}">${escapeHtml(subText)}</span>
+                ${releaseLinkHtml}
+              </div>
+              ${actionHtml}
+            </div>
+          </div>
+        </div>`;
+}
+
+function renderSettingsPopover(
+  settings: OverlaySettings,
+  updateStatus: UpdateStatus,
+  updaterSupported: boolean,
+): string {
   const barSizes: readonly { id: BarSize; label: string }[] = [
     { id: "sm", label: "Slim" },
     { id: "md", label: "Medium" },
@@ -262,6 +444,8 @@ function renderSettingsPopover(settings: OverlaySettings): string {
     { value: "1000000", label: "1M" },
   ];
 
+  const cacheStyleOpacity = settings.showSmartCache ? "" : ` style="opacity:0.45;"`;
+
   return `
     <div class="popover" role="dialog" aria-label="ContextHUD settings">
       <div class="pop-header">
@@ -269,109 +453,135 @@ function renderSettingsPopover(settings: OverlaySettings): string {
         <button class="icon-btn" type="button" data-action="close-popover" title="Close">${LUCIDE_ICONS.close}</button>
       </div>
       <div class="pop-body">
-        <div class="toggle-list">
-          <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showTokenCount" aria-checked="${settings.showTokenCount}">
-            <div class="toggle-meta">
-              <span class="toggle-label">Token count</span>
-              <span class="toggle-sub">Show used / max beside bar</span>
-            </div>
-            <span class="switch" aria-hidden="true"></span>
-          </button>
-
-          <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showSmartCache" aria-checked="${settings.showSmartCache}">
-            <div class="toggle-meta">
-              <span class="toggle-label">Smart Cache</span>
-              <span class="toggle-sub">Hit rate and warm cache timer</span>
-            </div>
-            <span class="switch" aria-hidden="true"></span>
-          </button>
-
-          <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showCompactButton" aria-checked="${settings.showCompactButton}">
-            <div class="toggle-meta">
-              <span class="toggle-label">Compact button</span>
-              <span class="toggle-sub">One-click /compact shortcut</span>
-            </div>
-            <span class="switch" aria-hidden="true"></span>
-          </button>
-
-          <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showSubagentSideDock" aria-checked="${settings.showSubagentSideDock}">
-            <div class="toggle-meta">
-              <span class="toggle-label">Side subagents dock</span>
-              <span class="toggle-sub">Show subagents in right chat margin</span>
-            </div>
-            <span class="switch" aria-hidden="true"></span>
-          </button>
-
-          <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="useAutoCompactWindow" aria-checked="${settings.useAutoCompactWindow}">
-            <div class="toggle-meta">
-              <span class="toggle-label">Auto-compact scale</span>
-              <span class="toggle-sub">100% equals auto-compact trigger</span>
-            </div>
-            <span class="switch" aria-hidden="true"></span>
-          </button>
-        </div>
-
-        <div class="setting-block">
-          <div class="setting-kicker">Bar height</div>
-          <div class="segmented cols-3" data-seg-group="barSize">
-            ${barSizes
-              .map(
-                (s) =>
-                  `<button class="seg-btn" type="button" data-action="set-bar-size" data-value="${s.id}" aria-pressed="${settings.barSize === s.id}">${s.label}</button>`,
-              )
-              .join("")}
-          </div>
-        </div>
-
-        <div class="setting-block">
-          <div class="setting-kicker">Smart Cache style</div>
-          <div class="segmented cols-2" data-seg-group="smartCacheStyle">
-            ${cacheStyles
-              .map(
-                (s) =>
-                  `<button class="seg-btn" type="button" data-action="set-cache-style" data-value="${s.id}" aria-pressed="${settings.smartCacheStyle === s.id}">${s.label}</button>`,
-              )
-              .join("")}
-          </div>
-        </div>
-
-        <div class="setting-block">
-          <div class="setting-kicker">Position</div>
-          <div class="pos-stack">
-            <button class="pos-full" type="button" data-action="set-corner" data-value="composer-top" aria-pressed="${isComposerCorner(settings.corner)}">
-              Above composer
+        <div class="settings-group">
+          <div class="settings-group-title">Display</div>
+          <div class="settings-card">
+            <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showTokenCount" aria-checked="${settings.showTokenCount}">
+              <div class="toggle-meta">
+                <span class="toggle-label">Token count</span>
+                <span class="toggle-sub">Used / max beside progress bar</span>
+              </div>
+              <span class="switch" aria-hidden="true"></span>
             </button>
-            <div class="segmented cols-2">
-              ${corners
-                .map(
-                  (c) =>
-                    `<button class="seg-btn" type="button" data-action="set-corner" data-value="${c.id}" aria-pressed="${settings.corner === c.id}">${c.label}</button>`,
-                )
-                .join("")}
+
+            <div class="settings-divider"></div>
+
+            <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showBarBreakdown" aria-checked="${settings.showBarBreakdown}">
+              <div class="toggle-meta">
+                <span class="toggle-label">Color-coded bar</span>
+                <span class="toggle-sub">Show cached, uncached, output &amp; thinking in bar</span>
+              </div>
+              <span class="switch" aria-hidden="true"></span>
+            </button>
+
+            <div class="settings-divider"></div>
+
+            <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showSmartCache" aria-checked="${settings.showSmartCache}">
+              <div class="toggle-meta">
+                <span class="toggle-label">Smart Cache</span>
+                <span class="toggle-sub">Hit rate and warm cache timer</span>
+              </div>
+              <span class="switch" aria-hidden="true"></span>
+            </button>
+
+            <div class="settings-sub-control" data-cache-style-wrap${cacheStyleOpacity}>
+              <div class="setting-kicker">Cache indicator style</div>
+              <div class="segmented cols-2" data-seg-group="smartCacheStyle">
+                ${cacheStyles
+                  .map(
+                    (s) =>
+                      `<button class="seg-btn" type="button" data-action="set-cache-style" data-value="${s.id}" aria-pressed="${settings.smartCacheStyle === s.id}">${s.label}</button>`,
+                  )
+                  .join("")}
+              </div>
+            </div>
+
+            <div class="settings-divider"></div>
+
+            <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showCompactButton" aria-checked="${settings.showCompactButton}">
+              <div class="toggle-meta">
+                <span class="toggle-label">Compact button</span>
+                <span class="toggle-sub">One-click /compact shortcut</span>
+              </div>
+              <span class="switch" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <div class="settings-group-title">Layout</div>
+          <div class="settings-card">
+            <div class="settings-sub-control">
+              <div class="setting-kicker">Position</div>
+              <div class="pos-stack">
+                <button class="pos-full" type="button" data-action="set-corner" data-value="composer-top" aria-pressed="${isComposerCorner(settings.corner)}">
+                  Above composer
+                </button>
+                <div class="segmented cols-2">
+                  ${corners
+                    .map(
+                      (c) =>
+                        `<button class="seg-btn" type="button" data-action="set-corner" data-value="${c.id}" aria-pressed="${settings.corner === c.id}">${c.label}</button>`,
+                    )
+                    .join("")}
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-divider"></div>
+
+            <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showSubagentSideDock" aria-checked="${settings.showSubagentSideDock}">
+              <div class="toggle-meta">
+                <span class="toggle-label">Side subagents dock</span>
+                <span class="toggle-sub">${isComposerCorner(settings.corner) ? "Float subagents in right chat margin" : "Shown inline in corner pill mode"}</span>
+              </div>
+              <span class="switch" aria-hidden="true"></span>
+            </button>
+
+            <div class="settings-divider"></div>
+
+            <div class="settings-sub-control">
+              <div class="setting-kicker">Bar height</div>
+              <div class="segmented cols-3" data-seg-group="barSize">
+                ${barSizes
+                  .map(
+                    (s) =>
+                      `<button class="seg-btn" type="button" data-action="set-bar-size" data-value="${s.id}" aria-pressed="${settings.barSize === s.id}">${s.label}</button>`,
+                  )
+                  .join("")}
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="setting-block">
-          <div class="setting-kicker">Context cap override</div>
-          <div class="segmented cols-5" data-seg-group="customCap">
-            ${caps
-              .map(
-                (c) =>
-                  `<button class="seg-btn" type="button" data-action="set-cap" data-value="${c.value}" aria-pressed="${String(settings.customAutoCompactTokens ?? "") === c.value}">${c.label}</button>`,
-              )
-              .join("")}
+        <div class="settings-group">
+          <div class="settings-group-title">Context Scale</div>
+          <div class="settings-card">
+            <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="useAutoCompactWindow" aria-checked="${settings.useAutoCompactWindow}">
+              <div class="toggle-meta">
+                <span class="toggle-label">Auto-compact scale</span>
+                <span class="toggle-sub">100% equals auto-compact trigger</span>
+              </div>
+              <span class="switch" aria-hidden="true"></span>
+            </button>
+
+            <div class="settings-divider"></div>
+
+            <div class="settings-sub-control">
+              <div class="setting-kicker">Cap override</div>
+              <div class="segmented cols-5" data-seg-group="customCap">
+                ${caps
+                  .map(
+                    (c) =>
+                      `<button class="seg-btn" type="button" data-action="set-cap" data-value="${c.value}" aria-pressed="${String(settings.customAutoCompactTokens ?? "") === c.value}">${c.label}</button>`,
+                  )
+                  .join("")}
+              </div>
+            </div>
           </div>
         </div>
 
-        <div class="setting-block">
-          <div class="setting-kicker">Alert thresholds</div>
-          <div class="segmented cols-3" data-seg-group="thresholds">
-            <button class="seg-btn" type="button" data-action="set-thresholds" data-warn="0.6" data-crit="0.8" aria-pressed="${settings.warnThreshold === 0.6}">60/80</button>
-            <button class="seg-btn" type="button" data-action="set-thresholds" data-warn="0.7" data-crit="0.85" aria-pressed="${settings.warnThreshold === 0.7}">70/85</button>
-            <button class="seg-btn" type="button" data-action="set-thresholds" data-warn="0.8" data-crit="0.92" aria-pressed="${settings.warnThreshold === 0.8}">80/92</button>
-          </div>
-        </div>
+        ${renderUpdateSection(updateStatus, updaterSupported)}
 
         <a class="github-btn" href="${GITHUB_URL}" target="_blank" rel="noreferrer">
           ${LUCIDE_ICONS.star}
@@ -422,7 +632,7 @@ function renderDetailsPopover(
 
                 ${
                   vm.leadContextPercent !== null
-                    ? `<div class="bar-track" style="flex:none;width:100%;"><div class="bar-fill" data-severity="${vm.leadSeverity}" style="width:${pctWidth}%"></div></div>`
+                    ? `<div class="bar-track" data-severity="${vm.leadSeverity}" style="flex:none;width:100%;">${renderLeadBarFill(vm, settings, pctWidth, false)}</div>`
                     : ""
                 }
 
@@ -439,7 +649,7 @@ function renderDetailsPopover(
 
                 ${vm.parent ? renderBreakdownBars(vm.parent) : ""}
 
-                ${settings.showSmartCache && vm.smartCache ? renderCacheExplain(vm.smartCache) : ""}
+                ${settings.showSmartCache && vm.smartCache ? renderCacheFooter(vm.smartCache) : ""}
               </div>
 
               ${
@@ -451,20 +661,26 @@ function renderDetailsPopover(
 
               ${
                 showSubagentsInline && vm.completedSubagents.length > 0
-                  ? `<button class="accordion-btn" type="button" data-action="toggle-completed" aria-expanded="${completedOpen}">
-                       <span class="accordion-left">
-                         ${completedOpen ? LUCIDE_ICONS.chevronDown : LUCIDE_ICONS.chevronRight}
-                         <span>Completed subagents</span>
-                       </span>
-                       <span class="num">${vm.completedSubagents.length}</span>
-                     </button>
-                     ${
-                       completedOpen
-                         ? vm.completedSubagents
-                             .map((s) => renderAgentRow(s, expandedAgents.has(s.id)))
-                             .join("")
-                         : ""
-                     }`
+                  ? `<div class="sub-group" data-open="${completedOpen}">
+                       <button class="sub-section-toggle" type="button" data-action="toggle-completed" aria-expanded="${completedOpen}">
+                         <span class="accordion-left">
+                           <span class="chev" data-open="${completedOpen}">${LUCIDE_ICONS.chevronRight}</span>
+                           <span>Completed subagents</span>
+                         </span>
+                         <span class="num">${vm.completedSubagents.length}</span>
+                       </button>
+                       <div class="sub-collapse" data-completed-collapse data-open="${completedOpen}">
+                         <div class="sub-collapse-inner">
+                           <div class="sub-group-scroll">
+                             <div class="sub-done-list">
+                               ${vm.completedSubagents
+                                 .map((s) => renderCompletedSubagentRow(s, expandedAgents.has(s.id)))
+                                 .join("")}
+                             </div>
+                           </div>
+                         </div>
+                       </div>
+                     </div>`
                   : ""
               }
             `
@@ -474,35 +690,59 @@ function renderDetailsPopover(
   `;
 }
 
+function computeComposerBarSig(
+  vm: OverlayViewModel,
+  settings: OverlaySettings,
+  sideDockShowing: boolean,
+  hasNotice: boolean,
+  hasUpdateBadge: boolean,
+): string {
+  const showCachePill = Boolean(settings.showSmartCache && settings.smartCacheStyle === "pill" && vm.smartCache);
+  const showCacheBar = Boolean(settings.showSmartCache && settings.smartCacheStyle === "bar" && vm.smartCache);
+  const showSubPill = Boolean(vm.subagents.length > 0 && !sideDockShowing);
+  return [
+    vm.provider,
+    settings.showTokenCount ? "1" : "0",
+    settings.showBarBreakdown ? "1" : "0",
+    showCachePill ? "1" : "0",
+    showCacheBar ? "1" : "0",
+    showSubPill ? (vm.activeSubagentCount > 0 ? "L" : "S") : "0",
+    settings.showCompactButton ? "1" : "0",
+    hasNotice ? "1" : "0",
+    hasUpdateBadge ? "1" : "0",
+  ].join("|");
+}
+
 function renderComposerBarHtml(
   vm: OverlayViewModel,
   settings: OverlaySettings,
   popoverMode: PopoverMode,
+  popoverTrigger: PopoverTrigger,
   compactNotice: { readonly kind: "ok" | "warn"; readonly text: string } | null,
   sideDockShowing: boolean,
+  hasUpdateBadge: boolean,
+  initialPctWidth?: number,
 ): string {
-  if (!vm.hasThread) {
-    return `
-      <div class="bar-dock">
-        <div class="bar-scrim"></div>
-        <div class="bar-group">
-          <div class="ctx-row" style="justify-content:flex-end;">
-            <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="ContextHUD settings">${LUCIDE_ICONS.settings}</button>
-          </div>
-        </div>
-      </div>
-    `;
+  if (!vm.hasThread || !vm.hasTelemetry) {
+    return "";
   }
 
-  const pctWidth = vm.leadContextPercent ?? 0;
+  const pctWidth = initialPctWidth ?? vm.leadContextPercent ?? 0;
   const showCachePill = settings.showSmartCache && settings.smartCacheStyle === "pill" && vm.smartCache;
   const showCacheBar = settings.showSmartCache && settings.smartCacheStyle === "bar" && vm.smartCache;
+  const barSig = computeComposerBarSig(
+    vm,
+    settings,
+    sideDockShowing,
+    Boolean(compactNotice),
+    hasUpdateBadge,
+  );
 
   const subPillHtml =
     vm.subagents.length > 0 && !sideDockShowing
-      ? `<button class="sub-pill num" type="button" data-action="toggle-details" aria-expanded="${popoverMode === "details"}" title="${vm.subagents.length} subagent(s) in thread">
+      ? `<button class="sub-pill num" type="button" data-action="toggle-details" data-trigger="sub" data-sub-pill aria-expanded="${popoverMode === "details" && popoverTrigger === "sub"}" title="${vm.subagents.length} subagent(s) in thread">
            ${vm.activeSubagentCount > 0 ? `<span class="pulse-dot"></span>` : LUCIDE_ICONS.layers}
-           <span>${vm.activeSubagentCount > 0 ? `${vm.activeSubagentCount} live` : `${vm.subagents.length}`}</span>
+           <span data-sub-pill-text>${vm.activeSubagentCount > 0 ? `${vm.activeSubagentCount} live` : `${vm.subagents.length}`}</span>
          </button>`
       : "";
 
@@ -516,17 +756,17 @@ function renderComposerBarHtml(
 
   return `
     ${noticeHtml}
-    <div class="bar-dock">
+    <div class="bar-dock" data-bar-sig="${escapeHtml(barSig)}">
       <div class="bar-scrim"></div>
       <div class="bar-group">
         <div class="ctx-row">
-          <button class="ctx-hit-area" type="button" data-action="toggle-details" aria-expanded="${popoverMode === "details"}" title="${escapeHtml(barTitle)}">
+          <button class="ctx-hit-area" type="button" data-action="toggle-details" data-trigger="bar" aria-expanded="${popoverMode === "details" && popoverTrigger === "bar"}" title="${escapeHtml(barTitle)}">
             ${renderProviderIcon(vm.provider, 13)}
-            <span class="ctx-pct num">${escapeHtml(vm.leadContextLabel)}</span>
-            <div class="bar-track">
-              <div class="bar-fill" data-severity="${vm.leadSeverity}" style="width:${pctWidth}%"></div>
+            <span class="ctx-pct num" data-lead-pct>${escapeHtml(vm.leadContextLabel)}</span>
+            <div class="bar-track" data-lead-track data-severity="${vm.leadSeverity}">
+              ${renderLeadBarFill(vm, settings, pctWidth, true)}
             </div>
-            ${settings.showTokenCount ? `<span class="ctx-tokens num">${escapeHtml(vm.leadContextDetail)}</span>` : ""}
+            ${settings.showTokenCount ? `<span class="ctx-tokens num" data-lead-tokens>${escapeHtml(vm.leadContextDetail)}</span>` : ""}
           </button>
 
           <div class="bar-right">
@@ -537,16 +777,16 @@ function renderComposerBarHtml(
                 ? `<button class="action-chip" type="button" data-action="compact" title="Insert /compact into composer">${LUCIDE_ICONS.minimize}<span>Compact</span></button>`
                 : ""
             }
-            <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="ContextHUD settings">${LUCIDE_ICONS.settings}</button>
+            <button class="icon-btn" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="${hasUpdateBadge ? "ContextHUD settings · Update available" : "ContextHUD settings"}">${LUCIDE_ICONS.settings}${hasUpdateBadge ? `<span class="update-dot" aria-hidden="true"></span>` : ""}</button>
           </div>
         </div>
 
         ${
           showCacheBar && vm.smartCache
-            ? `<div class="cache-bar-row" data-action="toggle-details" title="${escapeHtml(vm.smartCache.pillTitle)}">
+            ? `<div class="cache-bar-row" data-action="toggle-details" data-trigger="cache" title="${escapeHtml(vm.smartCache.pillTitle)}">
                  <span class="cache-bar-label num" data-cache-state="${vm.smartCache.state}" data-cache-label>${escapeHtml(vm.smartCache.pillLabel)}</span>
                  <div class="bar-track cache-track">
-                   <div class="bar-fill cache-fill" data-cache-state="${vm.smartCache.state}" style="width:${vm.smartCache.state === "cold" ? 100 : vm.smartCache.hitPercent}%"></div>
+                   <div class="bar-fill cache-fill" data-cache-bar data-cache-state="${vm.smartCache.state}" style="width:${vm.smartCache.state === "cold" ? 100 : vm.smartCache.hitPercent}%"></div>
                  </div>
                  <div class="bar-right">
                    <span class="cache-bar-meta num" data-cache-status>${escapeHtml(vm.smartCache.statusLabel)}</span>
@@ -565,20 +805,15 @@ function renderCornerPillHtml(
   settings: OverlaySettings,
   popoverMode: PopoverMode,
   compactNotice: { readonly kind: "ok" | "warn"; readonly text: string } | null,
+  hasUpdateBadge: boolean,
 ): string {
+  if (!vm.hasThread || !vm.hasTelemetry) {
+    return "";
+  }
+
   const noticeHtml = compactNotice
     ? `<div class="notice" data-kind="${compactNotice.kind}">${LUCIDE_ICONS.alert}<span>${escapeHtml(compactNotice.text)}</span></div>`
     : "";
-
-  if (!vm.hasThread) {
-    return `
-      ${noticeHtml}
-      <button class="corner-pill" type="button" data-action="toggle-settings" title="ContextHUD settings">
-        ${LUCIDE_ICONS.layers}
-        <span class="muted">ContextHUD</span>
-      </button>
-    `;
-  }
 
   const cacheHtml =
     settings.showSmartCache && vm.smartCache
@@ -592,24 +827,81 @@ function renderCornerPillHtml(
            <span class="pulse-dot"></span>
            <span>${vm.activeSubagentCount}</span>
          </span>`
-      : "";
+      : vm.subagents.length > 0
+        ? `<span class="pill-sep"></span>
+           <span class="muted num" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;" title="${vm.subagents.length} subagent(s) in thread">
+             ${LUCIDE_ICONS.layers}
+             <span>${vm.subagents.length}</span>
+           </span>`
+        : "";
 
   return `
     ${noticeHtml}
     <div style="display:inline-flex;align-items:center;gap:6px;pointer-events:auto;">
-      <button class="corner-pill" type="button" data-action="toggle-details" aria-expanded="${popoverMode === "details"}" title="Lead context ${escapeHtml(vm.leadContextDetail)} · Total ${escapeHtml(vm.totalTokensLabel)}">
+      <button class="corner-pill" type="button" data-action="toggle-details" data-align="end" aria-expanded="${popoverMode === "details"}" title="Lead context ${escapeHtml(vm.leadContextDetail)} · Total ${escapeHtml(vm.totalTokensLabel)}">
         ${renderProviderIcon(vm.provider, 13)}
         ${renderContextRing(vm.leadContextPercent, vm.leadSeverity)}
-        <span class="num" style="font-weight:550;">${escapeHtml(vm.leadContextLabel)}</span>
-        ${settings.showTokenCount ? `<span class="muted num" style="font-size:11px;">${escapeHtml(vm.leadContextDetail)}</span>` : ""}
+        <span class="num" data-lead-pct style="font-weight:550;">${escapeHtml(vm.leadContextLabel)}</span>
+        ${settings.showTokenCount ? `<span class="muted num" data-lead-tokens style="font-size:11px;">${escapeHtml(vm.leadContextDetail)}</span>` : ""}
         ${cacheHtml}
         ${subHtml}
       </button>
-      <button class="icon-btn" style="background:color-mix(in srgb, var(--card, #18181b) 92%, transparent);border:1px solid var(--border, rgba(255,255,255,0.12));border-radius:999px;width:28px;height:28px;" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="ContextHUD settings">
+      <button class="icon-btn" style="background:color-mix(in srgb, var(--card, #18181b) 92%, transparent);border:1px solid var(--border, rgba(255,255,255,0.12));border-radius:999px;width:28px;height:28px;" type="button" data-action="toggle-settings" aria-pressed="${popoverMode === "settings"}" title="${hasUpdateBadge ? "ContextHUD settings · Update available" : "ContextHUD settings"}">
         ${LUCIDE_ICONS.settings}
+        ${hasUpdateBadge ? `<span class="update-dot" aria-hidden="true"></span>` : ""}
       </button>
     </div>
   `;
+}
+
+function isComposerActuallyVisible(composer: HTMLElement, host: HTMLElement): DOMRect | null {
+  if (!composer.isConnected) return null;
+  const style = window.getComputedStyle(composer);
+  if (style.display === "none" || style.visibility === "hidden") return null;
+  const opacity = Number.parseFloat(style.opacity || "1");
+  if (Number.isFinite(opacity) && opacity <= 0.05) return null;
+
+  const rect = composer.getBoundingClientRect();
+  if (rect.width < 180 || rect.height < 24 || rect.bottom <= 0 || rect.top >= window.innerHeight) {
+    return null;
+  }
+
+  if (typeof document.elementsFromPoint === "function") {
+    const cx = Math.min(window.innerWidth - 2, Math.max(2, Math.round(rect.left + rect.width / 2)));
+    const cy = Math.min(
+      window.innerHeight - 2,
+      Math.max(2, Math.round(rect.top + Math.min(24, rect.height / 2))),
+    );
+    const hits = document.elementsFromPoint(cx, cy);
+    const topHit = hits.find((el) => el !== host && !host.contains(el));
+    if (topHit && !composer.contains(topHit) && !topHit.contains(composer)) {
+      return null;
+    }
+  }
+
+  return rect;
+}
+
+function getChatPaneRight(composer: HTMLElement, composerRect: DOMRect): number {
+  let paneRight = window.innerWidth;
+  let foundContainer = false;
+  let cur: HTMLElement | null = composer.parentElement;
+
+  while (cur && cur !== document.documentElement) {
+    const r = cur.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.right >= composerRect.right - 2) {
+      if (!foundContainer && r.right > composerRect.right + 40) {
+        foundContainer = true;
+        paneRight = Math.min(window.innerWidth, r.right);
+      } else if (foundContainer && r.right < paneRight) {
+        paneRight = r.right;
+      }
+    }
+    if (cur === document.body) break;
+    cur = cur.parentElement;
+  }
+
+  return foundContainer ? paneRight : composerRect.right;
 }
 
 function tryInsertCompactIntoComposer(): { readonly ok: boolean; readonly message: string } {
@@ -651,6 +943,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
 
   const host = document.createElement("div");
   host.id = "contexthud-overlay-host";
+  host.style.display = "none";
   const shadow = host.attachShadow({ mode: "open" });
 
   const styleEl = document.createElement("style");
@@ -660,6 +953,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
   root.className = "root";
   const popoverSlot = document.createElement("div");
   popoverSlot.className = "popover-anchor";
+  popoverSlot.setAttribute("data-align", "end");
   const barSlot = document.createElement("div");
   const subDockSlot = document.createElement("div");
   subDockSlot.className = "sub-dock-slot";
@@ -676,15 +970,153 @@ function mountOverlay(bridge: ContextHudBridge): void {
   let settings: OverlaySettings = DEFAULT_OVERLAY_SETTINGS;
   let snapshot: ThreadSnapshot | null = null;
   let activeThreadId: string | null = null;
+  const updaterSupported = typeof bridge.checkForUpdates === "function";
+  let updateStatus: UpdateStatus = {
+    phase: "idle",
+    currentVersion: bridge.version || CONTEXTHUD_VERSION,
+    latestVersion: null,
+    releaseUrl: null,
+    notes: null,
+    checkedAt: null,
+    error: null,
+    minShimVersion: null,
+  };
   let popoverMode: PopoverMode = "none";
+  let popoverAlign: PopoverAlign = "end";
+  let popoverTrigger: PopoverTrigger = null;
+  let popoverClickRatio = 0.5;
+  let popoverOriginCss = "bottom center";
   let completedOpen = false;
   const expandedAgents = new Set<string>();
+  let lastSubDockDataSig = "";
   let compactNotice: { readonly kind: "ok" | "warn"; readonly text: string } | null = null;
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let anchorRaf: number | null = null;
+  let anchorGlideUntil = 0;
+  let anchorGlideRaf: number | null = null;
+  let lastAnchorKey = "";
   let composerAnchored = false;
   let sideDockRoom = false;
   let observedComposer: HTMLElement | null = null;
+  let observedAncestors: HTMLElement[] = [];
+
+  let lastAnimatedThreadId: string | null = null;
+  let displayedPct: number | null = null;
+  let displayedUsed: number | null = null;
+  let barAnimRaf: number | null = null;
+  let shimmerTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelBarAnim = (): void => {
+    if (barAnimRaf !== null) {
+      window.cancelAnimationFrame(barAnimRaf);
+      barAnimRaf = null;
+    }
+  };
+
+  const triggerBarShimmer = (): void => {
+    const fill = barSlot.querySelector<HTMLElement>("[data-lead-bar]");
+    if (!fill) return;
+    fill.classList.remove("is-rising");
+    void fill.offsetWidth;
+    fill.classList.add("is-rising");
+    if (shimmerTimer) clearTimeout(shimmerTimer);
+    shimmerTimer = setTimeout(() => {
+      fill.classList.remove("is-rising");
+      shimmerTimer = null;
+    }, 760);
+  };
+
+  const animateLeadNumbers = (
+    fromPct: number,
+    toPct: number,
+    fromUsed: number | null,
+    toUsed: number | null,
+    vm: OverlayViewModel,
+  ): void => {
+    cancelBarAnim();
+    const durationMs = 420;
+    const startMs = performance.now();
+    const maxTokens = vm.leadMaxTokens;
+
+    const step = (now: number): void => {
+      const rawT = Math.min(1, (now - startMs) / durationMs);
+      const eased = 1 - Math.pow(1 - rawT, 3);
+      const curPct = fromPct + (toPct - fromPct) * eased;
+      displayedPct = curPct;
+
+      const pctEl = barSlot.querySelector<HTMLElement>("[data-lead-pct]");
+      if (pctEl) {
+        pctEl.textContent = rawT >= 1 ? vm.leadContextLabel : formatRatio(curPct / 100);
+      }
+
+      if (fromUsed !== null && toUsed !== null) {
+        const curUsed = fromUsed + (toUsed - fromUsed) * eased;
+        displayedUsed = curUsed;
+        const tokEl = barSlot.querySelector<HTMLElement>("[data-lead-tokens]");
+        if (tokEl) {
+          if (rawT >= 1) {
+            tokEl.textContent = vm.leadContextDetail;
+          } else {
+            const usedStr = formatTokens(Math.round(curUsed));
+            tokEl.textContent =
+              maxTokens !== null ? `${usedStr} / ${formatTokens(maxTokens)}` : `${usedStr} / ?`;
+          }
+        }
+      }
+
+      if (rawT < 1) {
+        barAnimRaf = window.requestAnimationFrame(step);
+      } else {
+        barAnimRaf = null;
+        displayedPct = vm.leadContextPercent;
+        displayedUsed = vm.leadUsedTokens;
+      }
+    };
+
+    barAnimRaf = window.requestAnimationFrame(step);
+  };
+
+  const syncCacheDom = (sc: SmartCacheViewModel | null): void => {
+    if (!sc) return;
+    const showTimer = sc.compactTimer.length > 0;
+    shadow.querySelectorAll<HTMLElement>("[data-cache-label]").forEach((el) => {
+      if (el.textContent !== sc.pillLabel) el.textContent = sc.pillLabel;
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-sep]").forEach((el) => {
+      el.style.display = showTimer ? "" : "none";
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-footer-sep]").forEach((el) => {
+      el.style.display = sc.statusLabel.length > 0 ? "" : "none";
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-timer]").forEach((el) => {
+      el.style.display = showTimer ? "" : "none";
+      if (el.textContent !== sc.compactTimer) el.textContent = sc.compactTimer;
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-icon]").forEach((el) => {
+      const nextIcon = getCacheIcon(sc.state);
+      if (el.innerHTML !== nextIcon) el.innerHTML = nextIcon;
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-status]").forEach((el) => {
+      if (el.textContent !== sc.statusLabel) el.textContent = sc.statusLabel;
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-bar]").forEach((el) => {
+      el.style.width = `${sc.state === "cold" ? 100 : sc.hitPercent}%`;
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-explain-title]").forEach((el) => {
+      if (el.textContent !== sc.explainTitle) el.textContent = sc.explainTitle;
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-explain-detail]").forEach((el) => {
+      if (el.textContent !== sc.explainDetail) el.textContent = sc.explainDetail;
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-state]").forEach((el) => {
+      if (el.getAttribute("data-cache-state") !== sc.state) {
+        el.setAttribute("data-cache-state", sc.state);
+      }
+      if (el.classList.contains("cache-pill") || el.classList.contains("cache-footer")) {
+        el.title = sc.pillTitle;
+      }
+    });
+  };
 
   const clearInlineCoords = (): void => {
     host.style.top = "";
@@ -699,6 +1131,38 @@ function mountOverlay(bridge: ContextHudBridge): void {
     subDockSlot.style.removeProperty("--t3t-dock-max-h");
     subDockSlot.removeAttribute("data-visible");
     sideDockRoom = false;
+    lastAnchorKey = "";
+  };
+
+  const hideAll = (): void => {
+    cancelBarAnim();
+    host.style.display = "none";
+    popoverMode = "none";
+    popoverTrigger = null;
+    popoverSlot.innerHTML = "";
+    barSlot.innerHTML = "";
+    subDockSlot.removeAttribute("data-visible");
+    subDockSlot.innerHTML = "";
+    lastSubDockDataSig = "";
+  };
+
+  const syncObservedElements = (composer: HTMLElement): void => {
+    if (!resizeObserver || observedComposer === composer) return;
+    for (const el of observedAncestors) {
+      resizeObserver.unobserve(el);
+    }
+    observedAncestors = [];
+    observedComposer = composer;
+
+    let cur: HTMLElement | null = composer;
+    let depth = 0;
+    while (cur && depth < 10) {
+      resizeObserver.observe(cur);
+      observedAncestors.push(cur);
+      if (cur === document.body) break;
+      cur = cur.parentElement;
+      depth += 1;
+    }
   };
 
   const applyAnchorPosition = (): boolean => {
@@ -716,63 +1180,109 @@ function mountOverlay(bridge: ContextHudBridge): void {
       return false;
     }
 
-    if (resizeObserver && observedComposer !== composer) {
-      if (observedComposer) resizeObserver.unobserve(observedComposer);
-      observedComposer = composer;
-      resizeObserver.observe(composer);
-    }
+    syncObservedElements(composer);
 
-    const rect = composer.getBoundingClientRect();
-    if (rect.width < 180 || rect.height < 24 || rect.bottom <= 0) {
+    const rect = isComposerActuallyVisible(composer, host);
+    if (!rect) {
       clearInlineCoords();
       composerAnchored = false;
       return false;
     }
 
     const left = Math.max(8, Math.round(rect.left));
-    const width = Math.min(Math.round(rect.width), Math.max(200, window.innerWidth - left - 8));
+    const width = Math.min(Math.round(rect.width), Math.max(180, window.innerWidth - left - 8));
     const bottom = Math.max(12, Math.round(window.innerHeight - rect.top + 8));
     const maxPopHeight = Math.max(200, Math.min(480, Math.round(rect.top - 56)));
+    const chatRight = Math.round(getChatPaneRight(composer, rect));
+    const rightGutter = Math.max(0, chatRight - Math.round(rect.right));
+    const canShowDock = settings.showSubagentSideDock && rightGutter >= 224;
+    const dockBottom = Math.max(14, Math.round(window.innerHeight - rect.bottom));
+    const dockMaxHeight = Math.max(180, Math.min(360, Math.round(rect.bottom - 56)));
 
-    host.style.top = "auto";
-    host.style.right = "auto";
-    host.style.left = `${left}px`;
-    host.style.width = `${width}px`;
-    host.style.bottom = `${bottom}px`;
-    host.style.setProperty("--t3t-max-pop-h", `${maxPopHeight}px`);
-    composerAnchored = true;
+    const nextKey = `${left}|${width}|${bottom}|${maxPopHeight}|${chatRight}|${canShowDock ? 1 : 0}|${dockBottom}|${dockMaxHeight}`;
+    if (nextKey !== lastAnchorKey) {
+      lastAnchorKey = nextKey;
+      host.style.top = "auto";
+      host.style.right = "auto";
+      host.style.left = `${left}px`;
+      host.style.width = `${width}px`;
+      host.style.bottom = `${bottom}px`;
+      host.style.setProperty("--t3t-max-pop-h", `${maxPopHeight}px`);
 
-    const rightGutter = window.innerWidth - rect.right;
-    if (settings.showSubagentSideDock && rightGutter >= 232) {
-      const dockLeft = Math.round(rect.right + 14);
-      const dockWidth = Math.min(252, Math.max(204, Math.round(rightGutter - 28)));
-      const dockBottom = Math.max(14, Math.round(window.innerHeight - rect.bottom));
-      const dockMaxHeight = Math.max(180, Math.min(440, Math.round(rect.bottom - 56)));
-      subDockSlot.style.left = `${dockLeft}px`;
-      subDockSlot.style.bottom = `${dockBottom}px`;
-      subDockSlot.style.width = `${dockWidth}px`;
-      subDockSlot.style.setProperty("--t3t-dock-max-h", `${dockMaxHeight}px`);
-      sideDockRoom = true;
-    } else {
-      subDockSlot.removeAttribute("data-visible");
-      sideDockRoom = false;
+      if (canShowDock) {
+        const dockLeft = Math.round(rect.right + 14);
+        const dockWidth = Math.min(252, Math.max(196, Math.round(rightGutter - 28)));
+        subDockSlot.style.left = `${dockLeft}px`;
+        subDockSlot.style.bottom = `${dockBottom}px`;
+        subDockSlot.style.width = `${dockWidth}px`;
+        subDockSlot.style.setProperty("--t3t-dock-max-h", `${dockMaxHeight}px`);
+      } else {
+        subDockSlot.removeAttribute("data-visible");
+      }
     }
 
+    composerAnchored = true;
+    sideDockRoom = canShowDock;
     return true;
   };
 
+  const syncSubagentDisclosureDom = (): void => {
+    shadow.querySelectorAll<HTMLElement>('.sub-dock-card[data-dock-mode="done-only"]').forEach((card) => {
+      card.setAttribute("data-expanded", String(completedOpen));
+    });
+    shadow.querySelectorAll<HTMLElement>(".sub-group").forEach((group) => {
+      group.setAttribute("data-open", String(completedOpen));
+    });
+    shadow.querySelectorAll<HTMLElement>('[data-action="toggle-completed"]').forEach((btn) => {
+      btn.setAttribute("aria-expanded", String(completedOpen));
+      btn.querySelectorAll<HTMLElement>(".chev, .chev-up").forEach((chev) => {
+        chev.setAttribute("data-open", String(completedOpen));
+      });
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-completed-collapse]").forEach((el) => {
+      el.setAttribute("data-open", String(completedOpen));
+    });
+    shadow.querySelectorAll<HTMLElement>('[data-action="toggle-agent"]').forEach((btn) => {
+      const id = btn.dataset["agentId"] ?? "";
+      const open = expandedAgents.has(id);
+      btn.setAttribute("aria-expanded", String(open));
+      btn.querySelectorAll<HTMLElement>(".chev").forEach((chev) => {
+        chev.setAttribute("data-open", String(open));
+      });
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-agent-collapse]").forEach((el) => {
+      const id = el.dataset["agentCollapse"] ?? "";
+      el.setAttribute("data-open", String(expandedAgents.has(id)));
+    });
+  };
+
   const renderSideDockOnly = (vm?: OverlayViewModel): void => {
-    if (!settings.enabled || !composerAnchored || !sideDockRoom || !settings.showSubagentSideDock) {
+    if (
+      !settings.enabled ||
+      !activeThreadId ||
+      !composerAnchored ||
+      !sideDockRoom ||
+      !settings.showSubagentSideDock
+    ) {
       subDockSlot.removeAttribute("data-visible");
       subDockSlot.innerHTML = "";
+      lastSubDockDataSig = "";
       return;
     }
     const model = vm ?? buildOverlayViewModel(snapshot, settings);
-    if (!model.hasThread || model.subagents.length === 0) {
+    if (!model.hasThread || !model.hasTelemetry || model.subagents.length === 0) {
       subDockSlot.removeAttribute("data-visible");
       subDockSlot.innerHTML = "";
+      lastSubDockDataSig = "";
       return;
     }
+    const nextDataSig = computeSubDockDataSig(model);
+    if (nextDataSig === lastSubDockDataSig && subDockSlot.childElementCount > 0) {
+      subDockSlot.setAttribute("data-visible", "true");
+      syncSubagentDisclosureDom();
+      return;
+    }
+    lastSubDockDataSig = nextDataSig;
     const existingBody = subDockSlot.querySelector<HTMLElement>(".sub-dock-body");
     const prevScrollTop = existingBody?.scrollTop ?? 0;
     subDockSlot.innerHTML = renderSubagentsSideDock(model, completedOpen, expandedAgents);
@@ -787,42 +1297,182 @@ function mountOverlay(bridge: ContextHudBridge): void {
     attachHost();
     root.setAttribute("data-bar-size", settings.barSize);
 
-    if (!settings.enabled) {
-      popoverSlot.innerHTML = "";
-      barSlot.innerHTML = "";
-      subDockSlot.removeAttribute("data-visible");
-      subDockSlot.innerHTML = "";
+    const vm = buildOverlayViewModel(snapshot, settings);
+    if (!settings.enabled || !activeThreadId || !vm.hasThread || !vm.hasTelemetry) {
+      hideAll();
       return;
     }
 
+    const wantsComposer = isComposerCorner(settings.corner);
     const anchored = applyAnchorPosition();
+    if (wantsComposer && !anchored) {
+      hideAll();
+      return;
+    }
+
+    host.style.display = "";
     root.className = anchored ? "root composer-shell" : "root corner-shell";
-    const vm = buildOverlayViewModel(snapshot, settings);
     const sideDockShowing =
-      anchored && sideDockRoom && settings.showSubagentSideDock && vm.hasThread && vm.subagents.length > 0;
-    barSlot.innerHTML = anchored
-      ? renderComposerBarHtml(vm, settings, popoverMode, compactNotice, sideDockShowing)
-      : renderCornerPillHtml(vm, settings, popoverMode, compactNotice);
+      anchored && sideDockRoom && settings.showSubagentSideDock && vm.subagents.length > 0;
+
+    const sameThread = lastAnimatedThreadId === activeThreadId;
+    const prevPct = sameThread ? displayedPct : null;
+    const prevUsed = sameThread ? displayedUsed : null;
+    const nextPct = vm.leadContextPercent;
+    const nextUsed = vm.leadUsedTokens;
+    const pctChanged = prevPct !== null && nextPct !== null && Math.abs(nextPct - prevPct) >= 0.1;
+    const usedChanged = prevUsed !== null && nextUsed !== null && Math.round(prevUsed) !== Math.round(nextUsed);
+    const rising =
+      (prevPct !== null && nextPct !== null && nextPct > prevPct + 0.05) ||
+      (prevUsed !== null && nextUsed !== null && nextUsed > prevUsed);
+
+    const updateBadge = hasPendingUpdateBadge(updateStatus);
+
+    if (anchored) {
+      const nextSig = computeComposerBarSig(
+        vm,
+        settings,
+        sideDockShowing,
+        Boolean(compactNotice),
+        updateBadge,
+      );
+      const existingDock = barSlot.querySelector<HTMLElement>(".bar-dock");
+      if (sameThread && existingDock && existingDock.dataset["barSig"] === nextSig) {
+        const hit = barSlot.querySelector<HTMLElement>(".ctx-hit-area");
+        if (hit) {
+          hit.setAttribute("aria-expanded", String(popoverMode === "details" && popoverTrigger === "bar"));
+          hit.title = vm.leadAutoCompactNote
+            ? `Lead context ${vm.leadContextDetail} (${vm.leadAutoCompactNote}) · Click for breakdown`
+            : `Lead context ${vm.leadContextDetail} · Total ${vm.totalTokensLabel} · Click for breakdown`;
+        }
+        const subBtn = barSlot.querySelector<HTMLElement>("[data-sub-pill]");
+        if (subBtn) {
+          subBtn.setAttribute("aria-expanded", String(popoverMode === "details" && popoverTrigger === "sub"));
+          subBtn.title = `${vm.subagents.length} subagent(s) in thread`;
+          const subText = subBtn.querySelector<HTMLElement>("[data-sub-pill-text]");
+          if (subText) {
+            subText.textContent =
+              vm.activeSubagentCount > 0 ? `${vm.activeSubagentCount} live` : `${vm.subagents.length}`;
+          }
+        }
+        const settingsBtn = barSlot.querySelector<HTMLElement>('[data-action="toggle-settings"]');
+        if (settingsBtn) {
+          settingsBtn.setAttribute("aria-pressed", String(popoverMode === "settings"));
+        }
+        const track = barSlot.querySelector<HTMLElement>("[data-lead-track]");
+        if (track) {
+          track.setAttribute("data-severity", vm.leadSeverity);
+        }
+        const fill = barSlot.querySelector<HTMLElement>("[data-lead-bar]");
+        if (fill) {
+          fill.setAttribute("data-severity", vm.leadSeverity);
+          fill.style.width = `${nextPct ?? 0}%`;
+          if (settings.showBarBreakdown) {
+            const nonZero = vm.parent?.breakdownBars.filter((b) => b.rawTokens > 0) ?? [];
+            if (nonZero.length > 0) {
+              fill.setAttribute("data-breakdown", "true");
+              const segHtml = nonZero
+                .map(
+                  (b) =>
+                    `<div class="bar-seg seg-${b.kind}" style="flex:${b.rawTokens} 1 0%" title="${escapeHtml(`${b.label}: ${b.value} (${b.percent}%)`)}"></div>`,
+                )
+                .join("");
+              if (fill.innerHTML !== segHtml) fill.innerHTML = segHtml;
+            } else {
+              fill.removeAttribute("data-breakdown");
+              if (fill.innerHTML !== "") fill.innerHTML = "";
+            }
+          } else {
+            fill.removeAttribute("data-breakdown");
+            if (fill.innerHTML !== "") fill.innerHTML = "";
+          }
+          if (rising) triggerBarShimmer();
+        }
+        syncCacheDom(vm.smartCache);
+        if (pctChanged || usedChanged) {
+          animateLeadNumbers(prevPct ?? nextPct ?? 0, nextPct ?? 0, prevUsed, nextUsed, vm);
+        } else {
+          const pctEl = barSlot.querySelector<HTMLElement>("[data-lead-pct]");
+          if (pctEl) pctEl.textContent = vm.leadContextLabel;
+          const tokEl = barSlot.querySelector<HTMLElement>("[data-lead-tokens]");
+          if (tokEl) tokEl.textContent = vm.leadContextDetail;
+          displayedPct = nextPct;
+          displayedUsed = nextUsed;
+        }
+      } else {
+        const seedPct = sameThread && pctChanged && prevPct !== null ? prevPct : undefined;
+        barSlot.innerHTML = renderComposerBarHtml(
+          vm,
+          settings,
+          popoverMode,
+          popoverTrigger,
+          compactNotice,
+          sideDockShowing,
+          updateBadge,
+          seedPct,
+        );
+        if (seedPct !== undefined && nextPct !== null) {
+          const targetWidth = `${nextPct}%`;
+          window.requestAnimationFrame(() => {
+            const fill = barSlot.querySelector<HTMLElement>("[data-lead-bar]");
+            if (fill) {
+              fill.style.width = targetWidth;
+              if (rising) triggerBarShimmer();
+            }
+          });
+          animateLeadNumbers(seedPct, nextPct, prevUsed, nextUsed, vm);
+        } else {
+          displayedPct = nextPct;
+          displayedUsed = nextUsed;
+        }
+      }
+    } else {
+      barSlot.innerHTML = renderCornerPillHtml(vm, settings, popoverMode, compactNotice, updateBadge);
+      if (sameThread && (pctChanged || usedChanged)) {
+        animateLeadNumbers(prevPct ?? nextPct ?? 0, nextPct ?? 0, prevUsed, nextUsed, vm);
+      } else {
+        displayedPct = nextPct;
+        displayedUsed = nextUsed;
+      }
+    }
+
+    lastAnimatedThreadId = activeThreadId;
     renderSideDockOnly(vm);
   };
 
   const renderPopoverOnly = (): void => {
-    if (!settings.enabled || popoverMode === "none") {
+    const vm = buildOverlayViewModel(snapshot, settings);
+    if (
+      !settings.enabled ||
+      !activeThreadId ||
+      !vm.hasThread ||
+      !vm.hasTelemetry ||
+      popoverMode === "none" ||
+      (isComposerCorner(settings.corner) && !composerAnchored)
+    ) {
       popoverSlot.innerHTML = "";
       return;
+    }
+
+    const effectiveAlign: PopoverAlign = composerAnchored ? popoverAlign : "end";
+    popoverSlot.setAttribute("data-align", effectiveAlign);
+    if (effectiveAlign === "cursor") {
+      popoverSlot.style.setProperty("--t3t-pop-ratio", popoverClickRatio.toFixed(4));
+      popoverSlot.style.setProperty("--t3t-pop-origin", popoverOriginCss);
+    } else {
+      popoverSlot.style.removeProperty("--t3t-pop-ratio");
+      popoverSlot.style.removeProperty("--t3t-pop-origin");
     }
     const existingBody = popoverSlot.querySelector<HTMLElement>(".pop-body");
     const prevScrollTop = existingBody?.scrollTop ?? 0;
 
     if (popoverMode === "settings") {
-      popoverSlot.innerHTML = renderSettingsPopover(settings);
+      popoverSlot.innerHTML = renderSettingsPopover(settings, updateStatus, updaterSupported);
     } else {
-      const vm = buildOverlayViewModel(snapshot, settings);
       const sideDockShowing =
         composerAnchored &&
         sideDockRoom &&
         settings.showSubagentSideDock &&
-        vm.hasThread &&
         vm.subagents.length > 0;
       popoverSlot.innerHTML = renderDetailsPopover(
         vm,
@@ -844,59 +1494,59 @@ function mountOverlay(bridge: ContextHudBridge): void {
     renderPopoverOnly();
   };
 
+  const runAnchorCheck = (): void => {
+    if (!activeThreadId || !snapshot || !settings.enabled || !isComposerCorner(settings.corner)) return;
+    const wasAnchored = composerAnchored;
+    const hadDockRoom = sideDockRoom;
+    const nowAnchored = applyAnchorPosition();
+    if (wasAnchored !== nowAnchored || hadDockRoom !== sideDockRoom) {
+      renderAll();
+    }
+  };
+
   const scheduleAnchor = (): void => {
     if (anchorRaf !== null) return;
     anchorRaf = window.requestAnimationFrame(() => {
       anchorRaf = null;
-      const wasAnchored = composerAnchored;
-      const hadDockRoom = sideDockRoom;
-      const nowAnchored = applyAnchorPosition();
-      if (wasAnchored !== nowAnchored || hadDockRoom !== sideDockRoom) {
-        renderAll();
-      }
+      runAnchorCheck();
     });
   };
 
+  const startAnchorGlide = (durationMs = 420): void => {
+    if (!activeThreadId || !snapshot || !settings.enabled || !isComposerCorner(settings.corner)) return;
+    anchorGlideUntil = Math.max(anchorGlideUntil, performance.now() + durationMs);
+    if (anchorGlideRaf !== null) return;
+    const tick = (now: number): void => {
+      runAnchorCheck();
+      if (now < anchorGlideUntil) {
+        anchorGlideRaf = window.requestAnimationFrame(tick);
+      } else {
+        anchorGlideRaf = null;
+      }
+    };
+    anchorGlideRaf = window.requestAnimationFrame(tick);
+  };
+
   const resizeObserver =
-    typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => scheduleAnchor()) : null;
+    typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => {
+          scheduleAnchor();
+          startAnchorGlide(260);
+        })
+      : null;
+
+  window.setInterval(() => {
+    if (host.style.display !== "none" && isComposerCorner(settings.corner)) {
+      runAnchorCheck();
+    }
+  }, 160);
 
   const tickSmartCache = (): void => {
-    if (!snapshot?.smartCache || !settings.enabled || !settings.showSmartCache) return;
+    if (!snapshot?.smartCache || !settings.enabled || !settings.showSmartCache || !activeThreadId) {
+      return;
+    }
     const sc = buildSmartCacheViewModel(snapshot.smartCache, Date.now());
-    if (!sc) return;
-
-    const showTimer = sc.compactTimer.length > 0;
-    shadow.querySelectorAll<HTMLElement>("[data-cache-label]").forEach((el) => {
-      if (el.textContent !== sc.pillLabel) el.textContent = sc.pillLabel;
-    });
-    shadow.querySelectorAll<HTMLElement>("[data-cache-sep]").forEach((el) => {
-      el.style.display = showTimer ? "" : "none";
-    });
-    shadow.querySelectorAll<HTMLElement>("[data-cache-timer]").forEach((el) => {
-      el.style.display = showTimer ? "" : "none";
-      if (el.textContent !== sc.compactTimer) el.textContent = sc.compactTimer;
-    });
-    shadow.querySelectorAll<HTMLElement>("[data-cache-icon]").forEach((el) => {
-      const nextIcon = getCacheIcon(sc.state);
-      if (el.innerHTML !== nextIcon) el.innerHTML = nextIcon;
-    });
-    shadow.querySelectorAll<HTMLElement>("[data-cache-status]").forEach((el) => {
-      if (el.textContent !== sc.statusLabel) el.textContent = sc.statusLabel;
-    });
-    shadow.querySelectorAll<HTMLElement>("[data-cache-explain-title]").forEach((el) => {
-      if (el.textContent !== sc.explainTitle) el.textContent = sc.explainTitle;
-    });
-    shadow.querySelectorAll<HTMLElement>("[data-cache-explain-detail]").forEach((el) => {
-      if (el.textContent !== sc.explainDetail) el.textContent = sc.explainDetail;
-    });
-    shadow.querySelectorAll<HTMLElement>("[data-cache-state]").forEach((el) => {
-      if (el.getAttribute("data-cache-state") !== sc.state) {
-        el.setAttribute("data-cache-state", sc.state);
-      }
-      if (el.classList.contains("cache-pill") || el.classList.contains("cache-explain")) {
-        el.title = sc.pillTitle;
-      }
-    });
+    syncCacheDom(sc);
   };
   window.setInterval(tickSmartCache, 1000);
 
@@ -921,27 +1571,66 @@ function mountOverlay(bridge: ContextHudBridge): void {
 
     if (action === "toggle-settings") {
       popoverMode = popoverMode === "settings" ? "none" : "settings";
+      popoverAlign = "end";
+      popoverTrigger = null;
       renderAll();
     } else if (action === "open-settings") {
       popoverMode = "settings";
+      popoverTrigger = null;
       renderAll();
     } else if (action === "toggle-details") {
-      popoverMode = popoverMode === "details" ? "none" : "details";
+      if (popoverMode === "details") {
+        popoverMode = "none";
+        popoverTrigger = null;
+      } else {
+        popoverMode = "details";
+        const triggerAttr = target.dataset["trigger"];
+        popoverTrigger =
+          triggerAttr === "bar" || triggerAttr === "cache" || triggerAttr === "sub" ? triggerAttr : null;
+        if (composerAnchored) {
+          const barEl = barSlot.querySelector<HTMLElement>(".bar-group") ?? host;
+          const barRect = barEl.getBoundingClientRect();
+          const targetRect = target.getBoundingClientRect();
+          const hasPointerX =
+            event.detail > 0 ||
+            (event.clientX > 0 && event.clientX >= barRect.left - 24 && event.clientX <= barRect.right + 24);
+          const clickX = hasPointerX ? event.clientX : targetRect.left + targetRect.width / 2;
+          const barWidth = Math.max(1, barRect.width);
+          const relX = Math.min(barWidth, Math.max(0, clickX - barRect.left));
+          popoverClickRatio = relX / barWidth;
+          const popWidth = Math.min(348, Math.max(200, window.innerWidth - 28));
+          const popLeft = Math.min(Math.max(0, barWidth - popWidth), Math.max(0, relX - popWidth / 2));
+          const originX = Math.min(popWidth - 18, Math.max(18, Math.round(relX - popLeft)));
+          popoverOriginCss = `${originX}px bottom`;
+          popoverAlign = "cursor";
+        } else {
+          popoverAlign = "end";
+        }
+      }
       renderAll();
     } else if (action === "close-popover") {
       popoverMode = "none";
+      popoverTrigger = null;
       renderAll();
     } else if (action === "toggle-completed") {
       completedOpen = !completedOpen;
-      renderPopoverOnly();
-      renderSideDockOnly();
+      if (!completedOpen) {
+        const vm = buildOverlayViewModel(snapshot, settings);
+        if (vm.runningSubagents.length === 0) {
+          expandedAgents.clear();
+        } else {
+          for (const agent of vm.completedSubagents) {
+            expandedAgents.delete(agent.id);
+          }
+        }
+      }
+      syncSubagentDisclosureDom();
     } else if (action === "toggle-agent") {
       const id = target.dataset["agentId"];
       if (id) {
         if (expandedAgents.has(id)) expandedAgents.delete(id);
         else expandedAgents.add(id);
-        renderPopoverOnly();
-        renderSideDockOnly();
+        syncSubagentDisclosureDom();
       }
     } else if (action === "compact") {
       const result = tryInsertCompactIntoComposer();
@@ -955,6 +1644,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
     } else if (action === "toggle-setting") {
       const key = target.dataset["key"] as
         | "showTokenCount"
+        | "showBarBreakdown"
         | "showSmartCache"
         | "showCompactButton"
         | "showSubagentSideDock"
@@ -964,6 +1654,10 @@ function mountOverlay(bridge: ContextHudBridge): void {
       const nextVal = !settings[key];
       // Flip aria-checked in place so the switch spring animation runs smoothly.
       target.setAttribute("aria-checked", String(nextVal));
+      if (key === "showSmartCache") {
+        const wrap = popoverSlot.querySelector<HTMLElement>("[data-cache-style-wrap]");
+        if (wrap) wrap.style.opacity = nextVal ? "" : "0.45";
+      }
       persistSettings({ [key]: nextVal }, false);
     } else if (action === "set-bar-size") {
       const value = target.dataset["value"] as BarSize | undefined;
@@ -985,6 +1679,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
     } else if (action === "set-corner") {
       const value = target.dataset["value"] as OverlayCorner | undefined;
       if (!value) return;
+      popoverAlign = "end";
       persistSettings({ corner: value, expanded: false }, true);
     } else if (action === "set-cap") {
       const raw = (target.dataset["value"] ?? "").trim();
@@ -992,14 +1687,22 @@ function mountOverlay(bridge: ContextHudBridge): void {
       const group = target.closest("[data-seg-group]");
       group?.querySelectorAll(".seg-btn").forEach((b) => b.setAttribute("aria-pressed", String(b === target)));
       persistSettings({ customAutoCompactTokens }, false);
-    } else if (action === "set-thresholds") {
-      const warn = Number(target.dataset["warn"]);
-      const crit = Number(target.dataset["crit"]);
-      if (Number.isFinite(warn) && Number.isFinite(crit)) {
-        const group = target.closest("[data-seg-group]");
-        group?.querySelectorAll(".seg-btn").forEach((b) => b.setAttribute("aria-pressed", String(b === target)));
-        persistSettings({ warnThreshold: warn, criticalThreshold: crit }, false);
-      }
+    } else if (action === "check-update" && bridge.checkForUpdates) {
+      updateStatus = { ...updateStatus, phase: "checking", error: null };
+      renderPopoverOnly();
+      void bridge.checkForUpdates().then((next) => {
+        updateStatus = next;
+        renderAll();
+      });
+    } else if (action === "apply-update" && bridge.applyUpdate) {
+      updateStatus = { ...updateStatus, phase: "downloading", error: null };
+      renderPopoverOnly();
+      void bridge.applyUpdate().then((next) => {
+        updateStatus = next;
+        renderAll();
+      });
+    } else if (action === "relaunch-app" && bridge.relaunchApp) {
+      void bridge.relaunchApp();
     }
   });
 
@@ -1009,6 +1712,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
     const path = event.composedPath();
     if (!path.includes(host)) {
       popoverMode = "none";
+      popoverTrigger = null;
       renderAll();
     }
   });
@@ -1016,6 +1720,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && popoverMode !== "none") {
       popoverMode = "none";
+      popoverTrigger = null;
       renderAll();
     }
   });
@@ -1025,10 +1730,16 @@ function mountOverlay(bridge: ContextHudBridge): void {
     const nextThreadId = parsed?.threadId ?? null;
     if (nextThreadId === activeThreadId) return;
     activeThreadId = nextThreadId;
+    lastAnimatedThreadId = null;
+    displayedPct = null;
+    displayedUsed = null;
+    cancelBarAnim();
     expandedAgents.clear();
     completedOpen = false;
+    lastSubDockDataSig = "";
     compactNotice = null;
-    if (popoverMode === "details") popoverMode = "none";
+    popoverMode = "none";
+    popoverTrigger = null;
 
     if (!nextThreadId) {
       snapshot = null;
@@ -1055,6 +1766,23 @@ function mountOverlay(bridge: ContextHudBridge): void {
     }
   });
 
+  if (bridge.onUpdateStatus) {
+    bridge.onUpdateStatus((next) => {
+      updateStatus = next;
+      renderAll();
+    });
+  }
+
+  if (bridge.getUpdateStatus) {
+    void bridge
+      .getUpdateStatus()
+      .then((initial) => {
+        updateStatus = initial;
+        renderAll();
+      })
+      .catch(() => {});
+  }
+
   const wrapHistory = (method: "pushState" | "replaceState"): void => {
     const original = history[method].bind(history);
     history[method] = (...args: Parameters<History["pushState"]>) => {
@@ -1073,12 +1801,27 @@ function mountOverlay(bridge: ContextHudBridge): void {
     syncRoute();
     scheduleAnchor();
   });
-  window.addEventListener("resize", scheduleAnchor);
+  window.addEventListener("resize", () => {
+    scheduleAnchor();
+    startAnchorGlide(260);
+  });
+  document.addEventListener("transitionrun", () => startAnchorGlide(480), { capture: true, passive: true });
+  document.addEventListener("transitionend", () => scheduleAnchor(), { capture: true, passive: true });
+  document.addEventListener(
+    "pointermove",
+    (e) => {
+      if (e.buttons !== 0) scheduleAnchor();
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener("pointerup", () => startAnchorGlide(320), { capture: true, passive: true });
 
   if (typeof MutationObserver !== "undefined" && document.body) {
     const mo = new MutationObserver(() => {
+      syncRoute();
       if (isComposerCorner(settings.corner)) {
         scheduleAnchor();
+        startAnchorGlide(300);
       }
     });
     mo.observe(document.body, { childList: true, subtree: true });

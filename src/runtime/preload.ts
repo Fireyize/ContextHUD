@@ -6,6 +6,7 @@ import {
   type ContextHudBridge,
   type OverlaySettings,
   type SnapshotUpdateEvent,
+  type UpdateStatus,
 } from "../shared/contract.js";
 import type { ThreadSnapshot } from "../telemetry/types.js";
 
@@ -72,6 +73,34 @@ export function createPreloadBridge(ipc: IpcRendererLike): ContextHudBridge {
         if (!active) return;
         active = false;
         ipc.removeListener(IPC_CHANNELS.snapshotUpdate, listener);
+      };
+    },
+    getUpdateStatus: () => invokeSafe<UpdateStatus>(IPC_CHANNELS.getUpdateStatus),
+    checkForUpdates: () => invokeSafe<UpdateStatus>(IPC_CHANNELS.checkUpdate),
+    applyUpdate: () => invokeSafe<UpdateStatus>(IPC_CHANNELS.applyUpdate),
+    relaunchApp: () => invokeSafe<void>(IPC_CHANNELS.relaunchApp),
+    onUpdateStatus: (callback: (status: UpdateStatus) => void): (() => void) => {
+      if (!ALLOWED_EVENT_CHANNELS.has(IPC_CHANNELS.updateStatus)) {
+        throw new Error("contexthud: updateStatus channel is not allowed");
+      }
+      if (typeof callback !== "function") {
+        throw new Error("contexthud: callback must be a function");
+      }
+      const listener = (_event: unknown, payload: unknown): void => {
+        try {
+          if (payload && typeof payload === "object") {
+            callback(payload as UpdateStatus);
+          }
+        } catch {
+          // Never allow page callback failures to disrupt IPC delivery.
+        }
+      };
+      ipc.on(IPC_CHANNELS.updateStatus, listener);
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        ipc.removeListener(IPC_CHANNELS.updateStatus, listener);
       };
     },
   });

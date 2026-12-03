@@ -2,13 +2,20 @@ import fs from "node:fs";
 import path from "node:path";
 
 import {
+  CONTEXTHUD_VERSION,
   IPC_CHANNELS,
   type OverlaySettings,
   type SnapshotUpdateEvent,
+  type UpdateStatus,
 } from "../shared/contract.js";
 import { resolveRuntimeDir, resolveRuntimeLogPath, resolveSettingsPath } from "../shared/paths.js";
 import { TelemetryMonitor } from "../telemetry/monitor.js";
 import { resolveT3SqlitePath } from "../telemetry/paths.js";
+import {
+  checkForUpdate,
+  downloadAndStageUpdate,
+  type ReleaseManifest,
+} from "../updater/index.js";
 import { installProtocolHook, type ProtocolLike } from "./protocolHook.js";
 import { SettingsStore } from "./settingsStore.js";
 import { TelemetryWatcher } from "./watcher.js";
@@ -29,6 +36,8 @@ interface ElectronMainLike {
   readonly app: {
     whenReady(): Promise<void>;
     on(event: string, listener: () => void): void;
+    relaunch?: () => void;
+    quit?: () => void;
   };
   readonly protocol: ProtocolLike;
   readonly session: {
@@ -99,6 +108,123 @@ export function startMainRuntime(electron: ElectronMainLike, env: NodeJS.Process
   });
 
   const subscribers = new Map<number, { contents: WebContentsLike; threadId: string }>();
+  const updateListeners = new Map<number, WebContentsLike>();
+
+  let updateStatus: UpdateStatus = {
+    phase: "idle",
+    currentVersion: CONTEXTHUD_VERSION,
+    latestVersion: null,
+    releaseUrl: null,
+    notes: null,
+    checkedAt: null,
+    error: null,
+    minShimVersion: null,
+  };
+  let latestManifest: ReleaseManifest | null = null;
+  let updateInFlight: Promise<UpdateStatus> | null = null;
+
+  const trackWindow = (contents: WebContentsLike): void => {
+    if (updateListeners.has(contents.id)) return;
+    updateListeners.set(contents.id, contents);
+    contents.once("destroyed", () => {
+      updateListeners.delete(contents.id);
+    });
+  };
+
+  const setUpdateStatus = (next: UpdateStatus): UpdateStatus => {
+    updateStatus = next;
+    for (const [id, contents] of updateListeners) {
+      if (contents.isDestroyed()) {
+        updateListeners.delete(id);
+        continue;
+      }
+      try {
+        contents.send(IPC_CHANNELS.updateStatus, next);
+      } catch (err) {
+        logRuntime("failed to push update status", err);
+      }
+    }
+    return next;
+  };
+
+  const runUpdateCheck = async (silentOnError: boolean): Promise<UpdateStatus> => {
+    if (updateStatus.phase === "downloading" || updateStatus.phase === "staged") {
+      return updateStatus;
+    }
+    if (updateInFlight) return updateInFlight;
+
+    if (!silentOnError) {
+      setUpdateStatus({ ...updateStatus, phase: "checking", error: null });
+    }
+
+    updateInFlight = (async () => {
+      const result = await checkForUpdate({ currentVersion: CONTEXTHUD_VERSION });
+      if (result.manifest) latestManifest = result.manifest;
+      if (silentOnError && result.status.phase === "error") {
+        // Keep UI calm if offline or before first release is published.
+        return updateStatus;
+      }
+      return setUpdateStatus(result.status);
+    })().finally(() => {
+      updateInFlight = null;
+    });
+
+    return updateInFlight;
+  };
+
+  const runApplyUpdate = async (): Promise<UpdateStatus> => {
+    if (updateStatus.phase === "staged") return updateStatus;
+    if (updateInFlight) return updateInFlight;
+
+    updateInFlight = (async () => {
+      let manifest = latestManifest;
+      if (!manifest || updateStatus.phase !== "available") {
+        const checked = await checkForUpdate({ currentVersion: CONTEXTHUD_VERSION });
+        if (checked.manifest) latestManifest = checked.manifest;
+        if (checked.status.phase !== "available" || !checked.manifest) {
+          return setUpdateStatus(checked.status);
+        }
+        manifest = checked.manifest;
+      }
+
+      setUpdateStatus({
+        ...updateStatus,
+        phase: "downloading",
+        latestVersion: manifest.version,
+        releaseUrl: manifest.releaseUrl,
+        notes: manifest.notes || null,
+        error: null,
+        minShimVersion: manifest.minShimVersion,
+      });
+
+      try {
+        await downloadAndStageUpdate(manifest, { env });
+        return setUpdateStatus({
+          phase: "staged",
+          currentVersion: CONTEXTHUD_VERSION,
+          latestVersion: manifest.version,
+          releaseUrl: manifest.releaseUrl,
+          notes: manifest.notes || null,
+          checkedAt: Date.now(),
+          error: null,
+          minShimVersion: manifest.minShimVersion,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        logRuntime("update staging failed", err);
+        return setUpdateStatus({
+          ...updateStatus,
+          phase: "error",
+          checkedAt: Date.now(),
+          error: message,
+        });
+      }
+    })().finally(() => {
+      updateInFlight = null;
+    });
+
+    return updateInFlight;
+  };
 
   const watcher = new TelemetryWatcher({
     monitor,
@@ -134,7 +260,14 @@ export function startMainRuntime(electron: ElectronMainLike, env: NodeJS.Process
     watcher.setWatchedThreads(ids);
   };
 
-  electron.app.on("before-quit", () => watcher.stop());
+  let startupUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+  electron.app.on("before-quit", () => {
+    watcher.stop();
+    if (startupUpdateTimer) {
+      clearTimeout(startupUpdateTimer);
+      startupUpdateTimer = null;
+    }
+  });
 
   electron.app
     .whenReady()
@@ -204,6 +337,43 @@ export function startMainRuntime(electron: ElectronMainLike, env: NodeJS.Process
         }
         return settingsStore.update(patch as Partial<OverlaySettings>);
       });
+
+      electron.ipcMain.handle(IPC_CHANNELS.getUpdateStatus, (event) => {
+        if (!isTrustedSender(event)) return updateStatus;
+        trackWindow(event.sender);
+        return updateStatus;
+      });
+
+      electron.ipcMain.handle(IPC_CHANNELS.checkUpdate, (event) => {
+        if (!isTrustedSender(event)) return updateStatus;
+        trackWindow(event.sender);
+        return runUpdateCheck(false);
+      });
+
+      electron.ipcMain.handle(IPC_CHANNELS.applyUpdate, (event) => {
+        if (!isTrustedSender(event)) return updateStatus;
+        trackWindow(event.sender);
+        return runApplyUpdate();
+      });
+
+      electron.ipcMain.handle(IPC_CHANNELS.relaunchApp, (event) => {
+        if (!isTrustedSender(event)) return;
+        if (updateStatus.phase !== "staged") return;
+        if (typeof electron.app.relaunch === "function" && typeof electron.app.quit === "function") {
+          electron.app.relaunch();
+          electron.app.quit();
+        }
+      });
+
+      if (env["CONTEXTHUD_NO_UPDATE_CHECK"] !== "1") {
+        startupUpdateTimer = setTimeout(() => {
+          startupUpdateTimer = null;
+          void runUpdateCheck(true);
+        }, 15_000);
+        if (typeof startupUpdateTimer.unref === "function") {
+          startupUpdateTimer.unref();
+        }
+      }
     })
     .catch((err) => logRuntime("whenReady setup failed", err));
 }

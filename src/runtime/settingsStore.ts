@@ -66,6 +66,8 @@ export function normalizeSettings(
     barSize,
     showTokenCount:
       typeof raw.showTokenCount === "boolean" ? raw.showTokenCount : base.showTokenCount,
+    showBarBreakdown:
+      typeof raw.showBarBreakdown === "boolean" ? raw.showBarBreakdown : base.showBarBreakdown,
     showSmartCache:
       typeof raw.showSmartCache === "boolean" ? raw.showSmartCache : base.showSmartCache,
     smartCacheStyle,
