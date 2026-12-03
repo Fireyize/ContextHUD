@@ -1064,6 +1064,14 @@ function renderCornerPillHtml(
   `;
 }
 
+export function isLikelyTransientTopComposerRect(
+  rect: Pick<DOMRect, "top" | "bottom">,
+  viewportHeight: number,
+): boolean {
+  if (!Number.isFinite(viewportHeight) || viewportHeight < 360) return false;
+  return rect.top < viewportHeight * 0.35 && rect.bottom < viewportHeight * 0.65;
+}
+
 function isComposerActuallyVisible(composer: HTMLElement, host: HTMLElement): DOMRect | null {
   if (!composer.isConnected) return null;
   const style = window.getComputedStyle(composer);
@@ -1217,9 +1225,24 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   let anchorGlideRaf: number | null = null;
   let lastAnchorKey = "";
   let composerAnchored = false;
+  let composerVisibleInCorner = false;
   let sideDockRoom = false;
   let observedComposer: HTMLElement | null = null;
   let observedAncestors: HTMLElement[] = [];
+
+  const ROUTE_SETTLE_MAX_WAIT_MS = 450;
+  const ROUTE_SETTLE_REQUIRED_FRAMES = 2;
+  let initialRouteSynced = false;
+  let routeSettled = true;
+  let routeTransitionStartedAt = 0;
+  let settleRaf: number | null = null;
+  let pendingStableRect: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly bottom: number;
+  } | null = null;
+  let stableFrameCount = 0;
 
   let lastAnimatedThreadId: string | null = null;
   let displayedPct: number | null = null;
@@ -1549,6 +1572,85 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     }
   };
 
+  const findVisibleComposer = (): { readonly composer: HTMLElement; readonly rect: DOMRect } | null => {
+    const composer = document.querySelector<HTMLElement>(COMPOSER_SELECTOR);
+    if (!composer) return null;
+    const rect = isComposerActuallyVisible(composer, host);
+    if (!rect) return null;
+    return { composer, rect };
+  };
+
+  const cancelRouteSettle = (): void => {
+    if (settleRaf !== null) {
+      window.cancelAnimationFrame(settleRaf);
+      settleRaf = null;
+    }
+  };
+
+  const stepRouteSettle = (): void => {
+    if (tornDown || !activeThreadId || routeSettled) return;
+    const found = findVisibleComposer();
+    const elapsed = performance.now() - routeTransitionStartedAt;
+    if (found) {
+      const transientTop = isLikelyTransientTopComposerRect(found.rect, window.innerHeight);
+      if (!transientTop || elapsed >= ROUTE_SETTLE_MAX_WAIT_MS) {
+        const nextRect = {
+          left: found.rect.left,
+          top: found.rect.top,
+          width: found.rect.width,
+          bottom: found.rect.bottom,
+        };
+        if (
+          pendingStableRect &&
+          Math.abs(pendingStableRect.top - nextRect.top) <= 2 &&
+          Math.abs(pendingStableRect.left - nextRect.left) <= 2 &&
+          Math.abs(pendingStableRect.width - nextRect.width) <= 2
+        ) {
+          stableFrameCount += 1;
+        } else {
+          pendingStableRect = nextRect;
+          stableFrameCount = 1;
+        }
+        if (stableFrameCount >= ROUTE_SETTLE_REQUIRED_FRAMES || elapsed >= ROUTE_SETTLE_MAX_WAIT_MS) {
+          routeSettled = true;
+          pendingStableRect = null;
+          stableFrameCount = 0;
+          if (isSettingsMounted()) renderBarOnly();
+          else renderAll();
+          return;
+        }
+      } else {
+        pendingStableRect = null;
+        stableFrameCount = 0;
+      }
+    } else {
+      pendingStableRect = null;
+      stableFrameCount = 0;
+    }
+
+    settleRaf = window.requestAnimationFrame(() => {
+      settleRaf = null;
+      stepRouteSettle();
+    });
+  };
+
+  const scheduleRouteSettle = (): void => {
+    if (tornDown || routeSettled || !activeThreadId || settleRaf !== null) return;
+    settleRaf = window.requestAnimationFrame(() => {
+      settleRaf = null;
+      stepRouteSettle();
+    });
+  };
+
+  const beginRouteSettle = (): void => {
+    cancelRouteSettle();
+    routeSettled = false;
+    routeTransitionStartedAt = performance.now();
+    pendingStableRect = null;
+    stableFrameCount = 0;
+    scheduleRouteSettle();
+  };
+
   const applyAnchorPosition = (): boolean => {
     host.setAttribute("data-corner", settings.corner);
     if (!isComposerCorner(settings.corner)) {
@@ -1686,7 +1788,24 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     if (!settings.enabled || !activeThreadId || !vm.hasThread || !vm.hasTelemetry) {
       const waitingForInitialTelemetry =
         settings.enabled && preserveRestoredPopover && awaitingInitialSnapshot;
+      composerVisibleInCorner = false;
       hideAll(!waitingForInitialTelemetry);
+      return;
+    }
+
+    if (!routeSettled) {
+      composerVisibleInCorner = false;
+      hideAll(!preserveRestoredPopover);
+      scheduleRouteSettle();
+      return;
+    }
+
+    const visibleComposer = findVisibleComposer();
+    if (!visibleComposer) {
+      clearInlineCoords();
+      composerAnchored = false;
+      composerVisibleInCorner = false;
+      hideAll(!preserveRestoredPopover);
       return;
     }
 
@@ -1694,6 +1813,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       cancelBarAnim();
       clearInlineCoords();
       composerAnchored = false;
+      composerVisibleInCorner = true;
       host.setAttribute("data-corner", isComposerCorner(settings.corner) ? "bottom-right" : settings.corner);
       host.style.display = "";
       root.className = "root corner-shell";
@@ -1707,11 +1827,25 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     }
 
     const wantsComposer = isComposerCorner(settings.corner);
+    if (
+      wantsComposer &&
+      !composerAnchored &&
+      isLikelyTransientTopComposerRect(visibleComposer.rect, window.innerHeight) &&
+      performance.now() - routeTransitionStartedAt < ROUTE_SETTLE_MAX_WAIT_MS
+    ) {
+      clearInlineCoords();
+      composerAnchored = false;
+      hideAll(!preserveRestoredPopover);
+      beginRouteSettle();
+      return;
+    }
+
     const anchored = applyAnchorPosition();
     if (wantsComposer && !anchored) {
       hideAll(!preserveRestoredPopover);
       return;
     }
+    composerVisibleInCorner = !wantsComposer;
 
     host.style.display = "";
     root.className = anchored ? "root composer-shell" : "root corner-shell";
@@ -1924,7 +2058,19 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   };
 
   const runAnchorCheck = (): void => {
-    if (!activeThreadId || !snapshot || !settings.enabled || settings.hidden || !isComposerCorner(settings.corner)) return;
+    if (!activeThreadId || !snapshot || !settings.enabled) return;
+    if (!routeSettled) {
+      scheduleRouteSettle();
+      return;
+    }
+    if (settings.hidden || !isComposerCorner(settings.corner)) {
+      const visible = findVisibleComposer() !== null;
+      if (visible !== composerVisibleInCorner) {
+        composerVisibleInCorner = visible;
+        renderAll();
+      }
+      return;
+    }
     const wasAnchored = composerAnchored;
     const hadDockRoom = sideDockRoom;
     const nowAnchored = applyAnchorPosition();
@@ -1965,7 +2111,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       : null;
 
   const anchorInterval = window.setInterval(() => {
-    if (host.style.display !== "none" && !settings.hidden && isComposerCorner(settings.corner)) {
+    if (activeThreadId && snapshot && settings.enabled) {
       runAnchorCheck();
     }
   }, 160);
@@ -1991,6 +2137,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     if (tornDown) return;
     tornDown = true;
     cancelBarAnim();
+    cancelRouteSettle();
     destroyUpdateMark();
     destroyGithubSpecular();
     if (shimmerTimer) {
@@ -2365,15 +2512,21 @@ export function mountOverlay(bridge: ContextHudBridge): void {
 
   const syncRoute = (): void => {
     if (tornDown) return;
+    const isFirstSync = !initialRouteSynced;
+    initialRouteSynced = true;
     const parsed = parseActiveThreadRoute(window.location);
     const nextThreadId = parsed?.threadId ?? null;
     if (nextThreadId === activeThreadId) return;
     const prevThreadId = activeThreadId;
     activeThreadId = nextThreadId;
+    snapshot = null;
     lastAnimatedThreadId = null;
     displayedPct = null;
     displayedUsed = null;
+    composerAnchored = false;
+    composerVisibleInCorner = false;
     cancelBarAnim();
+    cancelRouteSettle();
     expandedAgents.clear();
     completedOpen = false;
     lastSubDockDataSig = "";
@@ -2385,11 +2538,23 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     }
 
     if (!nextThreadId) {
+      routeSettled = true;
       awaitingInitialSnapshot = false;
-      snapshot = null;
       void bridge.unsubscribe();
       renderAll();
       return;
+    }
+
+    hideAll(!preserveRestoredPopover);
+    const initialComposer = isFirstSync ? findVisibleComposer() : null;
+    if (
+      isFirstSync &&
+      initialComposer &&
+      !isLikelyTransientTopComposerRect(initialComposer.rect, window.innerHeight)
+    ) {
+      routeSettled = true;
+    } else {
+      beginRouteSettle();
     }
 
     void bridge.subscribe(nextThreadId).then((initial) => {
@@ -2494,8 +2659,8 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   if (typeof MutationObserver !== "undefined" && document.body) {
     mutationObserver = new MutationObserver(() => {
       syncRoute();
+      scheduleAnchor();
       if (isComposerCorner(settings.corner)) {
-        scheduleAnchor();
         startAnchorGlide(300);
       }
     });

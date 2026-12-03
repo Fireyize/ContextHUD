@@ -12,6 +12,7 @@ import type { ThreadSnapshot } from "../src/telemetry/types.js";
 import { buildOverlayViewModel, buildSmartCacheViewModel, getContextSeverity } from "../src/ui/model.js";
 import {
   formatCapInput,
+  isLikelyTransientTopComposerRect,
   isUpdateFeatured,
   mountOverlay,
   parseCustomCapInput,
@@ -38,6 +39,28 @@ describe("parseActiveThreadRoute", () => {
       environmentId: "env-1",
       threadId: "thread-abc",
     });
+    expect(parseActiveThreadRoute({ hash: "#/issues/123", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "#/pull-requests/42", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "#/usage/summary", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "#/workflows/run-1", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "#/linked/env-a", pathname: "/" })).toBeNull();
+    expect(parseActiveThreadRoute({ hash: "#/linked/env-a/env-b/thread-remote", pathname: "/" })).toEqual({
+      viaEnvironmentId: "env-a",
+      environmentId: "env-b",
+      threadId: "thread-remote",
+    });
+    expect(parseActiveThreadRoute({ hash: "", pathname: "/linked/env-a/env-b/thread-remote" })).toEqual({
+      viaEnvironmentId: "env-a",
+      environmentId: "env-b",
+      threadId: "thread-remote",
+    });
+  });
+
+  it("identifies transient top-of-viewport composer rects during chat mount", () => {
+    expect(isLikelyTransientTopComposerRect({ top: 48, bottom: 148 }, 800)).toBe(true);
+    expect(isLikelyTransientTopComposerRect({ top: 660, bottom: 760 }, 800)).toBe(false);
+    expect(isLikelyTransientTopComposerRect({ top: 200, bottom: 780 }, 800)).toBe(false);
+    expect(isLikelyTransientTopComposerRect({ top: 40, bottom: 140 }, 300)).toBe(false);
   });
 });
 
@@ -1125,5 +1148,108 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     expect(shadow?.querySelector(".uninstall-status")?.textContent).toContain(
       "Restarting T3 Code to finish uninstall",
     );
+  });
+
+  it("prevents top-of-screen flash on chat open, clears stale snapshots on switch, and gates corner pill on mounted composer", async () => {
+    const env = setupFakeBrowserEnv("#/");
+    cleanups.push(env.cleanup);
+
+    let rafId = 0;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    const flushRaf = (): void => {
+      const pending = Array.from(rafQueue.entries());
+      rafQueue.clear();
+      for (const [, cb] of pending) cb(performance.now());
+    };
+    const windowListeners = new Map<string, Array<() => void>>();
+    env.fakeWindow["requestAnimationFrame"] = (cb: FrameRequestCallback) => {
+      const id = ++rafId;
+      rafQueue.set(id, cb);
+      return id;
+    };
+    env.fakeWindow["cancelAnimationFrame"] = (id: number) => {
+      rafQueue.delete(id);
+    };
+    env.fakeWindow["addEventListener"] = (type: string, cb: () => void) => {
+      const list = windowListeners.get(type) ?? [];
+      list.push(cb);
+      windowListeners.set(type, list);
+    };
+
+    const composer = env.body.querySelector('[data-chat-composer-main-surface="true"]')!;
+    let composerRect = { left: 100, top: 48, right: 780, bottom: 148, width: 680, height: 100 };
+    composer.getBoundingClientRect = () =>
+      ({ ...composerRect, x: composerRect.left, y: composerRect.top, toJSON: () => ({}) }) as DOMRect;
+    // Start with no composer mounted (starting menu).
+    composer.remove();
+
+    let currentSettings: OverlaySettings = { ...DEFAULT_OVERLAY_SETTINGS, corner: "composer-top" };
+    const thread2Def = createDeferred<ThreadSnapshot | null>();
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: async (id) => {
+        if (id === "thread-2") return thread2Def.promise;
+        return makeTelemetrySnapshot(id);
+      },
+      unsubscribe: async () => {},
+      getSettings: async () => currentSettings,
+      setSettings: async (patch) => {
+        currentSettings = { ...currentSettings, ...patch };
+        return currentSettings;
+      },
+      onSnapshotUpdate: () => () => {},
+    };
+
+    mountOverlay(bridge);
+    await flushMicrotasks();
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host")!;
+    expect(host.style.display).toBe("none");
+
+    // Navigate from starting menu to thread-1 while composer transiently sits at top of screen.
+    (env.fakeWindow["location"] as { hash: string }).hash = "#/env-local/thread-1";
+    env.body.appendChild(composer);
+    for (const fn of windowListeners.get("hashchange") ?? []) fn();
+    await flushMicrotasks();
+
+    // Even with snapshot loaded, bar stays hidden while composer is transiently at top.
+    expect(host.style.display).toBe("none");
+    flushRaf();
+    expect(host.style.display).toBe("none");
+
+    // Timeline finishes rendering and pushes composer to bottom; 2 stable frames reveal bar cleanly.
+    composerRect = { left: 100, top: 660, right: 780, bottom: 760, width: 680, height: 100 };
+    flushRaf();
+    expect(host.style.display).toBe("none");
+    flushRaf();
+    expect(host.style.display).toBe("");
+    expect(host.style.bottom).toBe("148px");
+
+    // Switching to thread-2 immediately clears stale thread-1 telemetry while thread-2 loads.
+    (env.fakeWindow["location"] as { hash: string }).hash = "#/env-local/thread-2";
+    for (const fn of windowListeners.get("hashchange") ?? []) fn();
+    expect(host.style.display).toBe("none");
+    expect(host.shadowRoot?.querySelector(".bar-dock")).toBeNull();
+
+    // Even if composer is already settled, thread-2 does not show stale thread-1 data before resolving.
+    flushRaf();
+    flushRaf();
+    expect(host.style.display).toBe("none");
+
+    // In corner pill mode, unmounting the composer keeps the pill hidden (no starting-menu bleed).
+    currentSettings = { ...DEFAULT_OVERLAY_SETTINGS, corner: "bottom-right" };
+    thread2Def.resolve(makeTelemetrySnapshot("thread-2"));
+    await flushMicrotasks();
+    expect(host.style.display).toBe("");
+
+    composer.remove();
+    (env.fakeWindow["location"] as { hash: string }).hash = "#/env-local/thread-3";
+    for (const fn of windowListeners.get("hashchange") ?? []) fn();
+    await flushMicrotasks();
+    flushRaf();
+    flushRaf();
+    expect(host.style.display).toBe("none");
   });
 });
