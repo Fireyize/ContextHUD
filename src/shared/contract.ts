@@ -6,6 +6,14 @@ export const CONTEXTHUD_PRELOAD_VERSION = 1;
 export const CONTEXTHUD_REPO = "Fireyize/ContextHUD";
 export const DEFAULT_UPDATE_MANIFEST_URL = `https://github.com/${CONTEXTHUD_REPO}/releases/latest/download/manifest.json`;
 
+export function releaseManifestUrlForVersion(
+  version: string,
+  repo: string = CONTEXTHUD_REPO,
+): string {
+  const clean = version.trim().replace(/^v/, "");
+  return `https://github.com/${repo}/releases/download/v${clean}/manifest.json`;
+}
+
 export const VIRTUAL_ROUTES = {
   uiScript: "/__contexthud/ui.js",
 } as const;

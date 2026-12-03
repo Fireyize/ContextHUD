@@ -1,7 +1,11 @@
 #!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+
 import {
   disableContextHud,
   enableContextHud,
+  findBundledRuntimeSourceDir,
   getInstallStatus,
   InstallError,
   installContextHud,
@@ -9,6 +13,8 @@ import {
   runDoctor,
   uninstallContextHud,
 } from "../installer/index.js";
+import { CONTEXTHUD_VERSION } from "../shared/contract.js";
+import { resolveInstalledCliPath } from "../shared/paths.js";
 import {
   formatRatio,
   formatTokens,
@@ -16,7 +22,11 @@ import {
   type AgentMetrics,
   type ThreadSnapshot,
 } from "../telemetry/index.js";
-import { checkForUpdate, downloadAndStageUpdate } from "../updater/index.js";
+import {
+  checkForUpdate,
+  downloadAndStageUpdate,
+  downloadReleaseRuntimeToTemp,
+} from "../updater/index.js";
 
 function formatContext(agent: AgentMetrics): string {
   if (!agent.context) return "—";
@@ -60,19 +70,41 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 }
 
 function printHelp(): void {
-  console.log(`ContextHUD — Live context occupancy and cumulative token usage for T3 Code
+  console.log(`ContextHUD v${CONTEXTHUD_VERSION} — Live context occupancy and cumulative token usage for T3 Code
 
 Usage:
   contexthud inspect [--subagents] [--thread <id>] [--limit <n>] [--json]
-  contexthud install [--app-dir <path>] [--no-defer] [--no-relaunch] [--json]
+  contexthud install [--app-dir <path>] [--runtime-dir <path>] [--remote] [--latest] [--version <ver>] [--no-defer] [--no-relaunch] [--json]
   contexthud update [--remote] [--app-dir <path>] [--no-defer] [--no-relaunch] [--json]
   contexthud check-update [--json]
   contexthud status [--app-dir <path>] [--json]
   contexthud doctor [--app-dir <path>] [--json]
   contexthud disable
   contexthud enable
-  contexthud rollback [--app-dir <path>]
-  contexthud uninstall [--app-dir <path>]`);
+  contexthud rollback [--app-dir <path>] [--no-defer] [--no-relaunch] [--json]
+  contexthud uninstall [--app-dir <path>] [--no-defer] [--no-relaunch] [--json]`);
+}
+
+function persistStandaloneCli(env: NodeJS.ProcessEnv = process.env): string | null {
+  const entry = process.argv[1];
+  if (!entry) return null;
+  const resolvedEntry = path.resolve(entry);
+  if (path.basename(resolvedEntry) !== "contexthud.mjs") return null;
+  if (!fs.existsSync(resolvedEntry)) return null;
+
+  const targetPath = path.resolve(resolveInstalledCliPath(env));
+  if (resolvedEntry.toLowerCase() === targetPath.toLowerCase()) {
+    return targetPath;
+  }
+  try {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    const tmpPath = `${targetPath}.tmp`;
+    fs.copyFileSync(resolvedEntry, tmpPath);
+    fs.renameSync(tmpPath, targetPath);
+    return targetPath;
+  } catch {
+    return null;
+  }
 }
 
 function runInspect(args: readonly string[], asJson: boolean): void {
@@ -174,28 +206,92 @@ async function main(): Promise<void> {
     }
 
     if (command === "install" || command === "update") {
-      const result = installContextHud({
-        ...lifecycleOpts,
-        preserveDisabled: command === "update",
-        deferIfLocked: !args.includes("--no-defer"),
-        relaunchOnDeferred: !args.includes("--no-relaunch"),
-      });
-      if (asJson) {
-        console.log(JSON.stringify(result, null, 2));
-      } else if (result.action === "deferred") {
-        console.log(
-          `ContextHUD staged for T3 Code ${result.t3Version ?? "unknown"} (${result.resourcesDir}).`,
+      const explicitRuntimeDir = getFlagValue(args, "--runtime-dir");
+      const forceRemote = args.includes("--remote");
+      const useLatest = args.includes("--latest");
+      const explicitVersion = getFlagValue(args, "--version");
+      const localRuntimeDir =
+        explicitRuntimeDir ??
+        (!forceRemote && !useLatest && !explicitVersion ? findBundledRuntimeSourceDir() : null);
+
+      let runtimeSourceDir = localRuntimeDir ?? undefined;
+      let runtimeVersion: string | undefined;
+      let cleanupRemote: (() => void) | undefined;
+
+      if (!runtimeSourceDir) {
+        const downloaded = await downloadReleaseRuntimeToTemp(
+          explicitVersion
+            ? { version: explicitVersion }
+            : useLatest
+              ? {}
+              : { version: CONTEXTHUD_VERSION },
         );
-        console.log(
-          result.deferredRelaunchExe
-            ? "Close T3 Code now — ContextHUD will finish installing and reopen T3 Code automatically."
-            : "Close T3 Code now — ContextHUD will finish installing automatically once T3 Code exits.",
-        );
-      } else {
-        console.log(
-          `ContextHUD ${result.action} for T3 Code ${result.t3Version ?? "unknown"} (${result.resourcesDir}).`,
-        );
-        console.log(`Runtime staged at ${result.runtimeDir}. Restart T3 Code to load the overlay.`);
+        runtimeSourceDir = downloaded.runtimeDir;
+        runtimeVersion = downloaded.manifest.version;
+        cleanupRemote = downloaded.cleanup;
+        if (!asJson) {
+          console.log(
+            `Verified ContextHUD v${downloaded.manifest.version} release runtime (SHA-256 matched).`,
+          );
+        }
+      }
+
+      try {
+        const result = installContextHud({
+          ...lifecycleOpts,
+          ...(runtimeSourceDir ? { runtimeSourceDir } : {}),
+          ...(runtimeVersion ? { runtimeVersion } : {}),
+          preserveDisabled: command === "update",
+          deferIfLocked: !args.includes("--no-defer"),
+          relaunchOnDeferred: !args.includes("--no-relaunch"),
+        });
+        const savedCliPath = command === "install" ? persistStandaloneCli() : null;
+
+        if (asJson) {
+          console.log(
+            JSON.stringify(
+              {
+                ...result,
+                ...(savedCliPath ? { cliPath: savedCliPath } : {}),
+                ...(result.action === "deferred"
+                  ? {
+                      nextStep: result.deferredRelaunchExe
+                        ? "Close T3 Code normally — a silent background helper will finish installing and reopen T3 Code automatically."
+                        : "Close T3 Code normally — a silent background helper will finish installing once T3 Code exits.",
+                    }
+                  : {}),
+              },
+              null,
+              2,
+            ),
+          );
+        } else if (result.action === "deferred") {
+          console.log(
+            `ContextHUD v${result.receipt.version} staged for T3 Code ${result.t3Version ?? "unknown"} (${result.resourcesDir}).`,
+          );
+          console.log("No T3 Code files have been changed yet (stock backup saved).");
+          console.log(
+            "A silent background helper is waiting for T3 Code to close — no terminal window will open.",
+          );
+          console.log(
+            result.deferredRelaunchExe
+              ? "Next step: close T3 Code normally. ContextHUD will finish installing and reopen T3 Code automatically."
+              : "Next step: close T3 Code normally. ContextHUD will finish installing automatically once T3 Code exits.",
+          );
+          if (savedCliPath) {
+            console.log(`Saved CLI to ${savedCliPath} for future status, update, or uninstall commands.`);
+          }
+        } else {
+          console.log(
+            `ContextHUD v${result.receipt.version} ${result.action} for T3 Code ${result.t3Version ?? "unknown"} (${result.resourcesDir}).`,
+          );
+          console.log(`Runtime staged at ${result.runtimeDir}. Restart T3 Code to load the overlay.`);
+          if (savedCliPath) {
+            console.log(`Saved CLI to ${savedCliPath} for future status, update, or uninstall commands.`);
+          }
+        }
+      } finally {
+        cleanupRemote?.();
       }
       return;
     }
@@ -206,6 +302,9 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(status, null, 2));
       } else {
         console.log(`State:       ${status.state}`);
+        if (status.pendingAction) {
+          console.log(`Pending:     deferred ${status.pendingAction} waiting silently for T3 Code to close`);
+        }
         console.log(`T3 Code:     ${status.t3Version ?? "not detected"} (${status.resourcesDir ?? "—"})`);
         console.log(`ContextHUD:  ${status.installedVersion ?? "not installed"}`);
         console.log(`Shim:        ${status.shimInstalled ? "active" : "not installed"} | Backup: ${status.backupPresent ? "present" : "absent"}`);
@@ -242,15 +341,32 @@ async function main(): Promise<void> {
       return;
     }
 
-    if (command === "rollback") {
-      const res = rollbackContextHud(lifecycleOpts);
-      console.log(`Restored stock app.asar in ${res.resourcesDir}.`);
-      return;
-    }
-
-    if (command === "uninstall") {
-      const res = uninstallContextHud(lifecycleOpts);
-      console.log(`Uninstalled ContextHUD and restored stock app.asar in ${res.resourcesDir}.`);
+    if (command === "rollback" || command === "uninstall") {
+      const fn = command === "uninstall" ? uninstallContextHud : rollbackContextHud;
+      const res = fn({
+        ...lifecycleOpts,
+        deferIfLocked: !args.includes("--no-defer"),
+        relaunchOnDeferred: !args.includes("--no-relaunch"),
+      });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.action === "deferred") {
+        console.log(
+          `Deferred ${command} staged for ${res.resourcesDir}.`,
+        );
+        console.log(
+          "A silent background helper is waiting for T3 Code to close — no terminal window will open.",
+        );
+        console.log(
+          res.deferredRelaunchExe
+            ? `Next step: close T3 Code normally. ContextHUD will restore stock T3 Code and reopen it automatically.`
+            : `Next step: close T3 Code normally. ContextHUD will restore stock T3 Code once it exits.`,
+        );
+      } else if (command === "uninstall") {
+        console.log(`Uninstalled ContextHUD and restored stock app.asar in ${res.resourcesDir}.`);
+      } else {
+        console.log(`Restored stock app.asar in ${res.resourcesDir}.`);
+      }
       return;
     }
 

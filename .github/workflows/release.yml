@@ -49,6 +49,7 @@ jobs:
           files: |
             dist/release/manifest.json
             dist/release/SHA256SUMS.txt
+            dist/release/contexthud.mjs
             dist/release/main.cjs
             dist/release/preload.cjs
             dist/release/ui.js

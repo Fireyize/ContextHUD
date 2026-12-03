@@ -2,18 +2,31 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { resolveContextHudHome, resolveDisabledFlagPath, resolveReceiptPath, resolveRuntimeLogPath } from "../shared/paths.js";
+import {
+  resolveContextHudHome,
+  resolveDisabledFlagPath,
+  resolveInstalledCliPath,
+  resolvePendingJobPath,
+  resolveReceiptPath,
+  resolveRuntimeDir,
+  resolveRuntimeLogPath,
+} from "../shared/paths.js";
+
+export type DeferredJobMode = "fresh" | "refresh" | "rollback" | "uninstall";
+export type PendingDeferredAction = "install" | "rollback" | "uninstall";
 
 export interface DeferredInstallJob {
-  readonly mode: "fresh" | "refresh";
+  readonly mode: DeferredJobMode;
   readonly resourcesDir: string;
   readonly appAsarPath: string;
   readonly originalAsarPath: string;
-  readonly tempAsarPath: string;
+  readonly tempAsarPath: string | null;
   readonly unpackedDir: string;
   readonly originalUnpackedDir: string;
   readonly receiptPath: string;
   readonly disabledFlagPath: string;
+  readonly runtimeDir: string;
+  readonly cliPath: string;
   readonly preserveDisabled: boolean;
   readonly logPath: string;
   readonly version: string;
@@ -21,6 +34,21 @@ export interface DeferredInstallJob {
   readonly t3CommitHash: string | null;
   readonly createdUnpackedLink: boolean;
   readonly relaunchExe: string | null;
+}
+
+export function readPendingDeferredAction(
+  env: NodeJS.ProcessEnv = process.env,
+): PendingDeferredAction | null {
+  const jobPath = resolvePendingJobPath(env);
+  try {
+    const raw = JSON.parse(fs.readFileSync(jobPath, "utf8")) as { mode?: unknown };
+    if (raw.mode === "fresh" || raw.mode === "refresh") return "install";
+    if (raw.mode === "rollback") return "rollback";
+    if (raw.mode === "uninstall") return "uninstall";
+  } catch {
+    // No pending deferred job.
+  }
+  return null;
 }
 
 export function detectWindowsT3Executable(resourcesDir: string): string | null {
@@ -53,7 +81,7 @@ const job = JSON.parse(fs.readFileSync(jobPath, 'utf8'));
 function log(msg) {
   try {
     fs.mkdirSync(path.dirname(job.logPath), { recursive: true });
-    fs.appendFileSync(job.logPath, new Date().toISOString() + ' [deferred-install] ' + msg + '\\n');
+    fs.appendFileSync(job.logPath, new Date().toISOString() + ' [deferred-' + job.mode + '] ' + msg + '\\n');
   } catch {}
 }
 
@@ -66,13 +94,77 @@ function sha256File(filePath) {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
+function removeUnpackedLinkIfSymlink(linkPath) {
+  try {
+    const stat = fs.lstatSync(linkPath);
+    if (!stat.isSymbolicLink()) return;
+    try {
+      fs.unlinkSync(linkPath);
+    } catch {
+      fs.rmdirSync(linkPath);
+    }
+  } catch {}
+}
+
 function cleanupSelf() {
   try { fs.rmSync(jobPath, { force: true }); } catch {}
   try { fs.rmSync(__filename, { force: true }); } catch {}
 }
 
-function trySwap() {
-  if (!fs.existsSync(job.tempAsarPath)) {
+function finishAndRelaunch() {
+  cleanupSelf();
+  if (job.relaunchExe && fs.existsSync(job.relaunchExe)) {
+    setTimeout(() => {
+      try {
+        const child = spawn(job.relaunchExe, [], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
+        });
+        child.unref();
+      } catch (err) {
+        log('relaunch failed: ' + (err && err.message ? err.message : String(err)));
+      }
+      process.exit(0);
+    }, 450);
+  } else {
+    process.exit(0);
+  }
+}
+
+function tryRollbackOrUninstall() {
+  if (fs.existsSync(job.originalAsarPath)) {
+    const tempOldShim = path.join(job.resourcesDir, 'app.asar.contexthud-old');
+    fs.renameSync(job.appAsarPath, tempOldShim);
+    try {
+      fs.renameSync(job.originalAsarPath, job.appAsarPath);
+    } catch (err) {
+      try { fs.renameSync(tempOldShim, job.appAsarPath); } catch {}
+      throw err;
+    }
+    try { fs.rmSync(tempOldShim, { force: true }); } catch {}
+  }
+
+  removeUnpackedLinkIfSymlink(job.originalUnpackedDir);
+  try { fs.rmSync(job.receiptPath, { force: true }); } catch {}
+
+  if (job.mode === 'uninstall') {
+    if (job.runtimeDir) {
+      try { fs.rmSync(job.runtimeDir, { recursive: true, force: true }); } catch {}
+    }
+    if (job.disabledFlagPath) {
+      try { fs.rmSync(job.disabledFlagPath, { force: true }); } catch {}
+    }
+    if (job.cliPath) {
+      try { fs.rmSync(job.cliPath, { force: true }); } catch {}
+    }
+  }
+
+  finishAndRelaunch();
+}
+
+function tryInstallSwap() {
+  if (!job.tempAsarPath || !fs.existsSync(job.tempAsarPath)) {
     cleanupSelf();
     process.exit(0);
   }
@@ -116,25 +208,15 @@ function trySwap() {
   };
   fs.mkdirSync(path.dirname(job.receiptPath), { recursive: true });
   fs.writeFileSync(job.receiptPath, JSON.stringify(receipt, null, 2) + '\\n', 'utf8');
-  cleanupSelf();
+  finishAndRelaunch();
+}
 
-  if (job.relaunchExe && fs.existsSync(job.relaunchExe)) {
-    setTimeout(() => {
-      try {
-        const child = spawn(job.relaunchExe, [], {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: false,
-        });
-        child.unref();
-      } catch (err) {
-        log('relaunch failed: ' + (err && err.message ? err.message : String(err)));
-      }
-      process.exit(0);
-    }, 450);
-  } else {
-    process.exit(0);
+function trySwap() {
+  if (job.mode === 'rollback' || job.mode === 'uninstall') {
+    tryRollbackOrUninstall();
+    return;
   }
+  tryInstallSwap();
 }
 
 const maxAttempts = 1500;
@@ -150,7 +232,9 @@ function poll() {
       return;
     }
     log('aborted after ' + attempts + ' attempts: ' + (err && err.message ? err.message : String(err)));
-    try { fs.rmSync(job.tempAsarPath, { force: true }); } catch {}
+    if (job.tempAsarPath) {
+      try { fs.rmSync(job.tempAsarPath, { force: true }); } catch {}
+    }
     cleanupSelf();
     process.exit(1);
   }
@@ -161,7 +245,10 @@ setTimeout(poll, 400);
 }
 
 export function scheduleDeferredInstall(
-  jobInput: Omit<DeferredInstallJob, "receiptPath" | "disabledFlagPath" | "logPath">,
+  jobInput: Omit<
+    DeferredInstallJob,
+    "receiptPath" | "disabledFlagPath" | "runtimeDir" | "cliPath" | "logPath"
+  >,
   options: {
     readonly env?: NodeJS.ProcessEnv;
     readonly spawnHelper?: boolean;
@@ -171,12 +258,14 @@ export function scheduleDeferredInstall(
   const homeDir = resolveContextHudHome(env);
   fs.mkdirSync(homeDir, { recursive: true });
 
-  const jobPath = path.join(homeDir, "pending-install.json");
+  const jobPath = resolvePendingJobPath(env);
   const helperPath = path.join(homeDir, "pending-install.cjs");
   const fullJob: DeferredInstallJob = {
     ...jobInput,
     receiptPath: resolveReceiptPath(env),
     disabledFlagPath: resolveDisabledFlagPath(env),
+    runtimeDir: resolveRuntimeDir(env),
+    cliPath: resolveInstalledCliPath(env),
     logPath: resolveRuntimeLogPath(env),
   };
 

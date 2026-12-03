@@ -40,4 +40,15 @@ await Promise.all([
     sourcemap: false,
     minify: false,
   }),
+  build({
+    entryPoints: [path.join(rootDir, "src", "cli", "index.ts")],
+    outfile: path.join(rootDir, "dist", "contexthud.mjs"),
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    target: "node22",
+    external: ["node:*"],
+    sourcemap: false,
+    minify: false,
+  }),
 ]);

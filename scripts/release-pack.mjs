@@ -67,6 +67,20 @@ for (const name of runtimeFiles) {
   checksumLines.push(`${sha256}  ${name}`);
 }
 
+const cliBundlePath = path.join(rootDir, "dist", "contexthud.mjs");
+if (!fs.existsSync(cliBundlePath)) {
+  throw new Error(`Missing standalone CLI bundle ${cliBundlePath}. Run \`pnpm build\` first.`);
+}
+const cliBuf = fs.readFileSync(cliBundlePath);
+const cliSha256 = crypto.createHash("sha256").update(cliBuf).digest("hex");
+fs.writeFileSync(path.join(releaseDir, "contexthud.mjs"), cliBuf);
+const cli = {
+  url: `https://github.com/${repo}/releases/download/${tag}/contexthud.mjs`,
+  sha256: cliSha256,
+  size: cliBuf.byteLength,
+};
+checksumLines.push(`${cliSha256}  contexthud.mjs`);
+
 const releaseNotes = extractChangelogNotes(version);
 
 const manifest = {
@@ -78,6 +92,7 @@ const manifest = {
   releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
   notes: releaseNotes,
   files,
+  cli,
 };
 
 fs.writeFileSync(path.join(releaseDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");

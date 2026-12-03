@@ -30,3 +30,11 @@ export function resolveRuntimeLogPath(env: NodeJS.ProcessEnv = process.env): str
 export function resolveBackupsDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveContextHudHome(env), "backups");
 }
+
+export function resolveInstalledCliPath(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(resolveContextHudHome(env), "contexthud.mjs");
+}
+
+export function resolvePendingJobPath(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(resolveContextHudHome(env), "pending-install.json");
+}

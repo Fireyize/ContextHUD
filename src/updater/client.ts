@@ -1,10 +1,12 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import {
   CONTEXTHUD_SHIM_VERSION,
   CONTEXTHUD_VERSION,
   DEFAULT_UPDATE_MANIFEST_URL,
+  releaseManifestUrlForVersion,
   type UpdateStatus,
 } from "../shared/contract.js";
 import { resolveContextHudHome, resolveReceiptPath, resolveRuntimeDir } from "../shared/paths.js";
@@ -71,40 +73,117 @@ async function fetchWithTimeout(
   }
 }
 
+export interface FetchManifestOptions {
+  readonly manifestUrl?: string;
+  readonly version?: string;
+  readonly fetchImpl?: FetchLike;
+  readonly timeoutMs?: number;
+  readonly allowUntrustedHosts?: boolean;
+}
+
+export interface DownloadRuntimeToTempResult {
+  readonly manifest: ReleaseManifest;
+  readonly runtimeDir: string;
+  readonly cleanup: () => void;
+}
+
+export async function fetchReleaseManifest(
+  options: FetchManifestOptions = {},
+): Promise<ReleaseManifest> {
+  const manifestUrl =
+    options.manifestUrl ??
+    (options.version
+      ? releaseManifestUrlForVersion(options.version)
+      : process.env["CONTEXTHUD_UPDATE_URL"]?.trim() || DEFAULT_UPDATE_MANIFEST_URL);
+  const fetchImpl = options.fetchImpl ?? (globalThis.fetch as FetchLike);
+  const timeoutMs = options.timeoutMs ?? 12_000;
+
+  const res = await fetchWithTimeout(manifestUrl, fetchImpl, timeoutMs, "application/json");
+  if (!res.ok) {
+    throw new Error(`Release check returned HTTP ${res.status}`);
+  }
+  const raw = (await res.json()) as unknown;
+  return validateReleaseManifest(
+    raw,
+    options.allowUntrustedHosts ? { allowUntrustedHosts: true } : {},
+  );
+}
+
+export async function downloadVerifiedRuntimeFiles(
+  manifest: ReleaseManifest,
+  targetDir: string,
+  options: {
+    readonly fetchImpl?: FetchLike;
+    readonly timeoutMs?: number;
+    readonly currentShimVersion?: number;
+  } = {},
+): Promise<void> {
+  const fetchImpl = options.fetchImpl ?? (globalThis.fetch as FetchLike);
+  const timeoutMs = options.timeoutMs ?? 25_000;
+  const currentShimVersion = options.currentShimVersion ?? CONTEXTHUD_SHIM_VERSION;
+
+  if (manifest.minShimVersion > currentShimVersion) {
+    throw new Error(
+      `Release v${manifest.version} requires shim v${manifest.minShimVersion} (this installer provides shim v${currentShimVersion}). Download the latest contexthud.mjs release.`,
+    );
+  }
+
+  fs.mkdirSync(targetDir, { recursive: true });
+  for (const fileName of RELEASE_RUNTIME_FILES) {
+    const entry = manifest.files[fileName];
+    const res = await fetchWithTimeout(entry.url, fetchImpl, timeoutMs, "application/octet-stream");
+    if (!res.ok) {
+      throw new Error(`Failed to download ${fileName} (HTTP ${res.status}).`);
+    }
+    const data = Buffer.from(await res.arrayBuffer());
+    if (data.byteLength !== entry.size) {
+      throw new Error(
+        `Size mismatch for ${fileName}: expected ${entry.size} bytes, received ${data.byteLength}.`,
+      );
+    }
+    const actualHash = sha256Buffer(data);
+    if (actualHash !== entry.sha256) {
+      throw new Error(
+        `SHA-256 mismatch for ${fileName}: expected ${entry.sha256}, got ${actualHash}.`,
+      );
+    }
+    fs.writeFileSync(path.join(targetDir, fileName), data);
+  }
+}
+
+export async function downloadReleaseRuntimeToTemp(
+  options: FetchManifestOptions & { readonly currentShimVersion?: number } = {},
+): Promise<DownloadRuntimeToTempResult> {
+  const manifest = await fetchReleaseManifest(options);
+  const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "contexthud-release-"));
+  const cleanup = () => {
+    fs.rmSync(runtimeDir, { recursive: true, force: true });
+  };
+  try {
+    await downloadVerifiedRuntimeFiles(manifest, runtimeDir, {
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.currentShimVersion ? { currentShimVersion: options.currentShimVersion } : {}),
+    });
+    return { manifest, runtimeDir, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
 export async function checkForUpdate(options: UpdateCheckOptions = {}): Promise<UpdateCheckResult> {
   const currentVersion = options.currentVersion ?? CONTEXTHUD_VERSION;
   const currentShimVersion = options.currentShimVersion ?? CONTEXTHUD_SHIM_VERSION;
-  const manifestUrl =
-    options.manifestUrl ??
-    process.env["CONTEXTHUD_UPDATE_URL"]?.trim() ??
-    DEFAULT_UPDATE_MANIFEST_URL;
-  const fetchImpl = options.fetchImpl ?? (globalThis.fetch as FetchLike);
-  const timeoutMs = options.timeoutMs ?? 12_000;
   const checkedAt = Date.now();
 
   try {
-    const res = await fetchWithTimeout(manifestUrl, fetchImpl, timeoutMs, "application/json");
-    if (!res.ok) {
-      return {
-        manifest: null,
-        status: {
-          phase: "error",
-          currentVersion,
-          latestVersion: null,
-          releaseUrl: null,
-          notes: null,
-          checkedAt,
-          error: `Release check returned HTTP ${res.status}`,
-          minShimVersion: null,
-        },
-      };
-    }
-
-    const raw = (await res.json()) as unknown;
-    const manifest = validateReleaseManifest(
-      raw,
-      options.allowUntrustedHosts ? { allowUntrustedHosts: true } : {},
-    );
+    const manifest = await fetchReleaseManifest({
+      ...(options.manifestUrl ? { manifestUrl: options.manifestUrl } : {}),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.allowUntrustedHosts ? { allowUntrustedHosts: true } : {}),
+    });
 
     if (!isNewerVersion(manifest.version, currentVersion)) {
       return {
@@ -174,44 +253,17 @@ export async function downloadAndStageUpdate(
   options: StageUpdateOptions = {},
 ): Promise<StageUpdateResult> {
   const env = options.env ?? process.env;
-  const fetchImpl = options.fetchImpl ?? (globalThis.fetch as FetchLike);
-  const timeoutMs = options.timeoutMs ?? 25_000;
-  const currentShimVersion = options.currentShimVersion ?? CONTEXTHUD_SHIM_VERSION;
-
-  if (manifest.minShimVersion > currentShimVersion) {
-    throw new Error(
-      `Release v${manifest.version} requires shim v${manifest.minShimVersion} (installed shim v${currentShimVersion}). Re-run \`contexthud install\`.`,
-    );
-  }
-
   const homeDir = resolveContextHudHome(env);
   const runtimeDir = resolveRuntimeDir(env);
   const stagingDir = path.join(homeDir, `runtime.staging-${Date.now()}`);
   const backupDir = path.join(homeDir, "runtime.prev");
 
-  fs.mkdirSync(stagingDir, { recursive: true });
-
   try {
-    for (const fileName of RELEASE_RUNTIME_FILES) {
-      const entry = manifest.files[fileName];
-      const res = await fetchWithTimeout(entry.url, fetchImpl, timeoutMs, "application/octet-stream");
-      if (!res.ok) {
-        throw new Error(`Failed to download ${fileName} (HTTP ${res.status}).`);
-      }
-      const data = Buffer.from(await res.arrayBuffer());
-      if (data.byteLength !== entry.size) {
-        throw new Error(
-          `Size mismatch for ${fileName}: expected ${entry.size} bytes, received ${data.byteLength}.`,
-        );
-      }
-      const actualHash = sha256Buffer(data);
-      if (actualHash !== entry.sha256) {
-        throw new Error(
-          `SHA-256 mismatch for ${fileName}: expected ${entry.sha256}, got ${actualHash}.`,
-        );
-      }
-      fs.writeFileSync(path.join(stagingDir, fileName), data);
-    }
+    await downloadVerifiedRuntimeFiles(manifest, stagingDir, {
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.currentShimVersion ? { currentShimVersion: options.currentShimVersion } : {}),
+    });
 
     // Preserve previous runtime files so users can inspect or recover if needed.
     fs.mkdirSync(runtimeDir, { recursive: true });

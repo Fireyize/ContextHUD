@@ -15,6 +15,7 @@ import {
   readAsarPackageJson,
   rollbackContextHud,
   runDoctor,
+  scheduleDeferredInstall,
   uninstallContextHud,
 } from "../src/installer/index.js";
 
@@ -172,16 +173,51 @@ describe("installer lifecycle", () => {
     expect(fs.existsSync(path.join(fake.resourcesDir, "_app.asar.unpacked"))).toBe(false);
     expect(fs.existsSync(path.join(fake.resourcesDir, "app.asar.unpacked", "native.node"))).toBe(true);
 
-    // 7. Reinstall then full uninstall removes runtime files too
+    // 7. Reinstall then full uninstall removes runtime files and saved CLI too
     installContextHud({
       appDir: fake.appDir,
       runtimeSourceDir: fake.runtimeSourceDir,
       env: fake.env,
     });
-    uninstallContextHud({ appDir: fake.appDir, env: fake.env });
+    const savedCli = path.join(fake.env["CONTEXTHUD_HOME"]!, "contexthud.mjs");
+    fs.writeFileSync(savedCli, "// saved cli\n", "utf8");
+    const uninst = uninstallContextHud({ appDir: fake.appDir, env: fake.env });
+    expect(uninst.action).toBe("uninstalled");
     const afterUninstall = getInstallStatus({ appDir: fake.appDir, env: fake.env });
     expect(afterUninstall.state).toBe("not_installed");
     expect(afterUninstall.runtimeReady).toBe(false);
+    expect(fs.existsSync(savedCli)).toBe(false);
+  });
+
+  it("reports pending deferred installs clearly in status and doctor", async () => {
+    const root = makeTempDir();
+    const fake = createFakeT3Install(root, "0.1.13");
+    scheduleDeferredInstall(
+      {
+        mode: "fresh",
+        resourcesDir: fake.resourcesDir,
+        appAsarPath: path.join(fake.resourcesDir, "app.asar"),
+        originalAsarPath: path.join(fake.resourcesDir, "_app.asar"),
+        tempAsarPath: path.join(fake.resourcesDir, "app.asar.contexthud-new"),
+        unpackedDir: path.join(fake.resourcesDir, "app.asar.unpacked"),
+        originalUnpackedDir: path.join(fake.resourcesDir, "_app.asar.unpacked"),
+        preserveDisabled: false,
+        version: "0.1.4",
+        t3Version: "0.1.13",
+        t3CommitHash: null,
+        createdUnpackedLink: false,
+        relaunchExe: null,
+      },
+      { env: fake.env, spawnHelper: false },
+    );
+
+    const status = getInstallStatus({ appDir: fake.appDir, env: fake.env });
+    expect(status.pendingAction).toBe("install");
+
+    const doctor = await runDoctor({ appDir: fake.appDir, env: fake.env });
+    const shimCheck = doctor.checks.find((c) => c.name === "shim_status");
+    expect(shimCheck?.status).toBe("ok");
+    expect(shimCheck?.detail).toContain("Deferred install staged");
   });
 
   it("replaces a prior index.js shim without clobbering the stock _app.asar backup", () => {

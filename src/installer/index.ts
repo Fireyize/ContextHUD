@@ -10,13 +10,17 @@ export {
 export {
   detectWindowsT3Executable,
   generateDeferredHelperSource,
+  readPendingDeferredAction,
   scheduleDeferredInstall,
   type DeferredInstallJob,
+  type DeferredJobMode,
+  type PendingDeferredAction,
 } from "./deferred.js";
 export { detectT3Install, type DetectedT3Install } from "./detect.js";
 export {
   disableContextHud,
   enableContextHud,
+  findBundledRuntimeSourceDir,
   getInstallStatus,
   InstallError,
   installContextHud,
@@ -31,5 +35,6 @@ export {
   type InstallResult,
   type InstallState,
   type LifecycleOptions,
+  type RollbackResult,
   type StatusReport,
 } from "./lifecycle.js";

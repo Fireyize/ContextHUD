@@ -7,13 +7,19 @@ import { CONTEXTHUD_VERSION } from "../shared/contract.js";
 import {
   resolveBackupsDir,
   resolveDisabledFlagPath,
+  resolveInstalledCliPath,
   resolveReceiptPath,
   resolveRuntimeDir,
   resolveRuntimeLogPath,
 } from "../shared/paths.js";
 import { resolveClaudeProjectsDir, resolveT3SqlitePath } from "../telemetry/paths.js";
 import { buildShimAsar, readAsarPackageJson, sha256File } from "./asar.js";
-import { detectWindowsT3Executable, scheduleDeferredInstall } from "./deferred.js";
+import {
+  detectWindowsT3Executable,
+  readPendingDeferredAction,
+  scheduleDeferredInstall,
+  type PendingDeferredAction,
+} from "./deferred.js";
 import { detectT3Install, type DetectedT3Install } from "./detect.js";
 
 const RUNTIME_FILES = ["main.cjs", "preload.cjs", "ui.js"] as const;
@@ -47,11 +53,18 @@ export interface InstallReceipt {
 export interface LifecycleOptions {
   readonly appDir?: string;
   readonly runtimeSourceDir?: string;
+  readonly runtimeVersion?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
   readonly preserveDisabled?: boolean;
   readonly deferIfLocked?: boolean;
   readonly relaunchOnDeferred?: boolean;
+}
+
+export interface RollbackResult {
+  readonly action: "rolled_back" | "uninstalled" | "deferred";
+  readonly resourcesDir: string;
+  readonly deferredRelaunchExe?: string | null;
 }
 
 export interface InstallResult {
@@ -73,6 +86,7 @@ export type InstallState =
 
 export interface StatusReport {
   readonly state: InstallState;
+  readonly pendingAction: PendingDeferredAction | null;
   readonly resourcesDir: string | null;
   readonly t3Version: string | null;
   readonly installedVersion: string | null;
@@ -96,14 +110,31 @@ export interface DoctorReport {
   readonly checks: readonly DoctorCheck[];
 }
 
-export function resolveBundledRuntimeSourceDir(): string {
+function hasCompleteRuntimeDir(dir: string): boolean {
+  return RUNTIME_FILES.every((file) => fs.existsSync(path.join(dir, file)));
+}
+
+export function findBundledRuntimeSourceDir(): string | null {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const distCandidate = path.resolve(here, "..", "runtime");
-  if (fs.existsSync(path.join(distCandidate, "main.cjs"))) {
-    return distCandidate;
+  const candidates = [
+    path.resolve(here, "..", "runtime"),
+    path.resolve(here, "runtime"),
+    here,
+    path.resolve(here, "..", "..", "dist", "runtime"),
+  ];
+  for (const candidate of candidates) {
+    if (hasCompleteRuntimeDir(candidate)) {
+      return candidate;
+    }
   }
-  const repoDistCandidate = path.resolve(here, "..", "..", "dist", "runtime");
-  return repoDistCandidate;
+  return null;
+}
+
+export function resolveBundledRuntimeSourceDir(): string {
+  const found = findBundledRuntimeSourceDir();
+  if (found) return found;
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, "..", "..", "dist", "runtime");
 }
 
 function isLockError(error: unknown): boolean {
@@ -190,6 +221,7 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
   const platform = options.platform ?? process.platform;
   const install = requireInstall(options);
   const runtimeSourceDir = options.runtimeSourceDir ?? resolveBundledRuntimeSourceDir();
+  const effectiveVersion = options.runtimeVersion ?? CONTEXTHUD_VERSION;
   const runtimeDir = resolveRuntimeDir(env);
 
   stageRuntimeFiles(runtimeSourceDir, runtimeDir);
@@ -229,7 +261,7 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
               unpackedDir: install.unpackedDir,
               originalUnpackedDir: install.originalUnpackedDir,
               preserveDisabled: Boolean(options.preserveDisabled),
-              version: CONTEXTHUD_VERSION,
+              version: effectiveVersion,
               t3Version: install.t3Version,
               t3CommitHash: install.t3CommitHash,
               createdUnpackedLink,
@@ -238,7 +270,7 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
             { env },
           );
           const pendingReceipt: InstallReceipt = {
-            version: CONTEXTHUD_VERSION,
+            version: effectiveVersion,
             installedAt: new Date().toISOString(),
             resourcesDir: install.resourcesDir,
             t3Version: install.t3Version,
@@ -302,7 +334,7 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
             unpackedDir: install.unpackedDir,
             originalUnpackedDir: install.originalUnpackedDir,
             preserveDisabled: Boolean(options.preserveDisabled),
-            version: CONTEXTHUD_VERSION,
+            version: effectiveVersion,
             t3Version: install.t3Version,
             t3CommitHash: install.t3CommitHash,
             createdUnpackedLink,
@@ -311,7 +343,7 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
           { env },
         );
         const pendingReceipt: InstallReceipt = {
-          version: CONTEXTHUD_VERSION,
+          version: effectiveVersion,
           installedAt: new Date().toISOString(),
           resourcesDir: install.resourcesDir,
           t3Version: install.t3Version,
@@ -363,7 +395,7 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
   }
 
   const receipt: InstallReceipt = {
-    version: CONTEXTHUD_VERSION,
+    version: effectiveVersion,
     installedAt: new Date().toISOString(),
     resourcesDir: install.resourcesDir,
     t3Version: install.t3Version,
@@ -397,11 +429,18 @@ export function enableContextHud(env: NodeJS.ProcessEnv = process.env): void {
   fs.rmSync(resolveDisabledFlagPath(env), { force: true });
 }
 
-export function rollbackContextHud(options: LifecycleOptions = {}): { readonly resourcesDir: string } {
+function rollbackOrUninstall(
+  mode: "rollback" | "uninstall",
+  options: LifecycleOptions = {},
+): RollbackResult {
   const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
   const receipt = readReceipt(env);
   const effectiveAppDir = options.appDir ?? receipt?.resourcesDir;
-  const install = requireInstall({ ...options, ...(effectiveAppDir ? { appDir: effectiveAppDir } : {}) });
+  const install = requireInstall({
+    ...options,
+    ...(effectiveAppDir ? { appDir: effectiveAppDir } : {}),
+  });
 
   if (install.isShimmed) {
     if (!install.hasOriginalBackup) {
@@ -415,6 +454,35 @@ export function rollbackContextHud(options: LifecycleOptions = {}): { readonly r
     try {
       fs.renameSync(install.appAsarPath, tempOldShim);
     } catch (error) {
+      if (isLockError(error) && options.deferIfLocked && platform === "win32") {
+        const relaunchExe =
+          options.relaunchOnDeferred !== false
+            ? detectWindowsT3Executable(install.resourcesDir)
+            : null;
+        scheduleDeferredInstall(
+          {
+            mode,
+            resourcesDir: install.resourcesDir,
+            appAsarPath: install.appAsarPath,
+            originalAsarPath: install.originalAsarPath,
+            tempAsarPath: null,
+            unpackedDir: install.unpackedDir,
+            originalUnpackedDir: install.originalUnpackedDir,
+            preserveDisabled: false,
+            version: receipt?.version ?? CONTEXTHUD_VERSION,
+            t3Version: install.t3Version,
+            t3CommitHash: install.t3CommitHash,
+            createdUnpackedLink: receipt?.createdUnpackedLink ?? false,
+            relaunchExe,
+          },
+          { env },
+        );
+        return {
+          action: "deferred",
+          resourcesDir: install.resourcesDir,
+          deferredRelaunchExe: relaunchExe,
+        };
+      }
       if (isLockError(error)) {
         throw new InstallError(
           "APP_LOCKED",
@@ -444,15 +512,28 @@ export function rollbackContextHud(options: LifecycleOptions = {}): { readonly r
   removeUnpackedLinkIfSymlink(install.originalUnpackedDir);
   fs.rmSync(resolveReceiptPath(env), { force: true });
 
-  return { resourcesDir: install.resourcesDir };
+  if (mode === "uninstall") {
+    fs.rmSync(resolveRuntimeDir(env), { recursive: true, force: true });
+    fs.rmSync(resolveDisabledFlagPath(env), { force: true });
+    try {
+      fs.rmSync(resolveInstalledCliPath(env), { force: true });
+    } catch {
+      // Best-effort cleanup if running directly from the installed CLI bundle.
+    }
+  }
+
+  return {
+    action: mode === "uninstall" ? "uninstalled" : "rolled_back",
+    resourcesDir: install.resourcesDir,
+  };
 }
 
-export function uninstallContextHud(options: LifecycleOptions = {}): { readonly resourcesDir: string } {
-  const env = options.env ?? process.env;
-  const result = rollbackContextHud(options);
-  fs.rmSync(resolveRuntimeDir(env), { recursive: true, force: true });
-  fs.rmSync(resolveDisabledFlagPath(env), { force: true });
-  return result;
+export function rollbackContextHud(options: LifecycleOptions = {}): RollbackResult {
+  return rollbackOrUninstall("rollback", options);
+}
+
+export function uninstallContextHud(options: LifecycleOptions = {}): RollbackResult {
+  return rollbackOrUninstall("uninstall", options);
 }
 
 export function getInstallStatus(options: LifecycleOptions = {}): StatusReport {
@@ -483,8 +564,11 @@ export function getInstallStatus(options: LifecycleOptions = {}): StatusReport {
     state = "overwritten_by_t3_update";
   }
 
+  const pendingAction = readPendingDeferredAction(env);
+
   return {
     state,
+    pendingAction,
     resourcesDir: install?.resourcesDir ?? null,
     t3Version: install?.t3Version ?? null,
     installedVersion: receipt?.version ?? null,
@@ -536,7 +620,14 @@ export async function runDoctor(options: LifecycleOptions = {}): Promise<DoctorR
     });
   }
 
-  if (status.state === "installed") {
+  if (status.pendingAction) {
+    checks.push({
+      name: "shim_status",
+      status: "ok",
+      detail: `Deferred ${status.pendingAction} staged — waiting silently for T3 Code to close`,
+      hint: "Close T3 Code normally to finish automatically.",
+    });
+  } else if (status.state === "installed") {
     checks.push({
       name: "shim_status",
       status: "ok",
@@ -554,7 +645,7 @@ export async function runDoctor(options: LifecycleOptions = {}): Promise<DoctorR
       name: "shim_status",
       status: "warn",
       detail: "T3 Code updated and replaced app.asar",
-      hint: "Close T3 Code and run `contexthud install` to re-apply the shim.",
+      hint: "Run `contexthud install` to re-apply the shim (safe while T3 Code is open; on Windows a silent helper finishes on close).",
     });
   } else if (status.state === "corrupted") {
     checks.push({
@@ -568,7 +659,7 @@ export async function runDoctor(options: LifecycleOptions = {}): Promise<DoctorR
       name: "shim_status",
       status: "warn",
       detail: "Not installed into T3 Code yet",
-      hint: "Close T3 Code and run `contexthud install`.",
+      hint: "Run `contexthud install` (safe while T3 Code is open; on Windows a silent helper finishes on close).",
     });
   }
 

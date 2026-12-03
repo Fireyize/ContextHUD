@@ -27,6 +27,7 @@ export interface ReleaseManifest {
   readonly releaseUrl: string;
   readonly notes: string;
   readonly files: Readonly<Record<ReleaseRuntimeFile, ReleaseFileEntry>>;
+  readonly cli?: ReleaseFileEntry;
 }
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
@@ -100,24 +101,12 @@ export function validateReleaseManifest(
   const filesMap = {} as Record<ReleaseRuntimeFile, ReleaseFileEntry>;
   for (const name of RELEASE_RUNTIME_FILES) {
     const entry = (filesRaw as Record<string, unknown>)[name];
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      throw new Error(`Release manifest is missing required file "${name}".`);
-    }
-    const e = entry as Record<string, unknown>;
-    const url = typeof e["url"] === "string" ? e["url"].trim() : "";
-    const sha256 = typeof e["sha256"] === "string" ? e["sha256"].trim().toLowerCase() : "";
-    const size = e["size"];
+    filesMap[name] = validateReleaseFileEntry(entry, name, options);
+  }
 
-    if (!url || (!options.allowUntrustedHosts && !isTrustedReleaseUrl(url))) {
-      throw new Error(`Invalid or untrusted download URL for "${name}": ${url}`);
-    }
-    if (!SHA256_RE.test(sha256)) {
-      throw new Error(`Invalid SHA-256 checksum for "${name}".`);
-    }
-    if (typeof size !== "number" || !Number.isInteger(size) || size <= 0) {
-      throw new Error(`Invalid file size for "${name}".`);
-    }
-    filesMap[name] = { url, sha256, size };
+  let cli: ReleaseFileEntry | undefined;
+  if (obj["cli"] !== undefined) {
+    cli = validateReleaseFileEntry(obj["cli"], "contexthud.mjs", options);
   }
 
   return {
@@ -129,7 +118,33 @@ export function validateReleaseManifest(
     releaseUrl,
     notes,
     files: filesMap,
+    ...(cli ? { cli } : {}),
   };
+}
+
+function validateReleaseFileEntry(
+  entry: unknown,
+  name: string,
+  options: { readonly allowUntrustedHosts?: boolean },
+): ReleaseFileEntry {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error(`Release manifest is missing required file "${name}".`);
+  }
+  const e = entry as Record<string, unknown>;
+  const url = typeof e["url"] === "string" ? e["url"].trim() : "";
+  const sha256 = typeof e["sha256"] === "string" ? e["sha256"].trim().toLowerCase() : "";
+  const size = e["size"];
+
+  if (!url || (!options.allowUntrustedHosts && !isTrustedReleaseUrl(url))) {
+    throw new Error(`Invalid or untrusted download URL for "${name}": ${url}`);
+  }
+  if (!SHA256_RE.test(sha256)) {
+    throw new Error(`Invalid SHA-256 checksum for "${name}".`);
+  }
+  if (typeof size !== "number" || !Number.isInteger(size) || size <= 0) {
+    throw new Error(`Invalid file size for "${name}".`);
+  }
+  return { url, sha256, size };
 }
 
 export function buildReleaseManifest(options: {

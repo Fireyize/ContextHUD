@@ -1,7 +1,12 @@
 export {
   checkForUpdate,
   downloadAndStageUpdate,
+  downloadReleaseRuntimeToTemp,
+  downloadVerifiedRuntimeFiles,
+  fetchReleaseManifest,
+  type DownloadRuntimeToTempResult,
   type FetchLike,
+  type FetchManifestOptions,
   type StageUpdateOptions,
   type StageUpdateResult,
   type UpdateCheckOptions,

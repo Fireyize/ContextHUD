@@ -1,9 +1,14 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { detectWindowsT3Executable, scheduleDeferredInstall } from "../src/installer/deferred.js";
+import {
+  detectWindowsT3Executable,
+  readPendingDeferredAction,
+  scheduleDeferredInstall,
+} from "../src/installer/deferred.js";
 import { startMainRuntime } from "../src/runtime/main.js";
 import { IPC_CHANNELS, type UpdateStatus } from "../src/shared/contract.js";
 import {
@@ -11,6 +16,7 @@ import {
   checkForUpdate,
   compareSemver,
   downloadAndStageUpdate,
+  downloadReleaseRuntimeToTemp,
   isNewerVersion,
   validateReleaseManifest,
   type FetchLike,
@@ -170,6 +176,64 @@ describe("release manifest and updater", () => {
     const legacyRaw = { ...manifest } as Record<string, unknown>;
     delete legacyRaw["minPreloadVersion"];
     expect(validateReleaseManifest(legacyRaw).minPreloadVersion).toBe(1);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("validates optional cli entry and downloads verified runtime into a temp folder for standalone installs", async () => {
+    const tmp = makeTempDir("contexthud-upd-standalone-");
+    const files: Record<string, string> = {
+      "main.cjs": "// standalone main v0.1.4",
+      "preload.cjs": "// standalone preload v0.1.4",
+      "ui.js": "// standalone ui v0.1.4",
+    };
+    for (const [name, content] of Object.entries(files)) {
+      fs.writeFileSync(path.join(tmp, name), content);
+    }
+
+    const { manifest } = buildReleaseManifest({ version: "0.1.4", runtimeDir: tmp });
+    const manifestWithCli = {
+      ...manifest,
+      cli: {
+        url: "https://github.com/Fireyize/ContextHUD/releases/download/v0.1.4/contexthud.mjs",
+        sha256: "a".repeat(64),
+        size: 1024,
+      },
+    };
+    expect(validateReleaseManifest(manifestWithCli).cli?.size).toBe(1024);
+    expect(() =>
+      validateReleaseManifest({
+        ...manifest,
+        cli: {
+          url: "https://evil.example.com/contexthud.mjs",
+          sha256: "a".repeat(64),
+          size: 1024,
+        },
+      }),
+    ).toThrow(/untrusted/i);
+
+    const fetchImpl: FetchLike = async (url) => {
+      if (url.endsWith("/v0.1.4/manifest.json")) {
+        return new Response(JSON.stringify(manifestWithCli), { status: 200 });
+      }
+      for (const [name, content] of Object.entries(files)) {
+        if (url.endsWith(`/${name}`)) {
+          return new Response(content, { status: 200 });
+        }
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const downloaded = await downloadReleaseRuntimeToTemp({
+      version: "0.1.4",
+      fetchImpl,
+    });
+    expect(downloaded.manifest.version).toBe("0.1.4");
+    expect(fs.readFileSync(path.join(downloaded.runtimeDir, "ui.js"), "utf8")).toBe(
+      "// standalone ui v0.1.4",
+    );
+    downloaded.cleanup();
+    expect(fs.existsSync(downloaded.runtimeDir)).toBe(false);
+
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 });
@@ -455,6 +519,62 @@ describe("Windows deferred install helper", () => {
     expect(fs.existsSync(scheduled.jobPath)).toBe(true);
     expect(fs.existsSync(scheduled.helperPath)).toBe(true);
     expect(scheduled.relaunchExe).toBe(exePath);
+    expect(readPendingDeferredAction({ ...process.env, CONTEXTHUD_HOME: homeDir })).toBe("install");
+
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("executes deferred uninstall helper cleanly and restores stock app.asar", () => {
+    const tmp = makeTempDir("contexthud-def-uninst-");
+    const appRoot = path.join(tmp, "t3code");
+    const resourcesDir = path.join(appRoot, "resources");
+    const homeDir = path.join(tmp, "home");
+    const runtimeDir = path.join(homeDir, "runtime");
+    fs.mkdirSync(resourcesDir, { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+
+    const appAsar = path.join(resourcesDir, "app.asar");
+    const originalAsar = path.join(resourcesDir, "_app.asar");
+    fs.writeFileSync(appAsar, "shim-bytes");
+    fs.writeFileSync(originalAsar, "stock-bytes");
+    fs.writeFileSync(path.join(runtimeDir, "main.cjs"), "// main");
+    fs.writeFileSync(path.join(homeDir, "install-receipt.json"), "{}");
+    fs.writeFileSync(path.join(homeDir, "disabled"), "1");
+    fs.writeFileSync(path.join(homeDir, "contexthud.mjs"), "// cli");
+
+    const env = { ...process.env, CONTEXTHUD_HOME: homeDir };
+    const scheduled = scheduleDeferredInstall(
+      {
+        mode: "uninstall",
+        resourcesDir,
+        appAsarPath: appAsar,
+        originalAsarPath: originalAsar,
+        tempAsarPath: null,
+        unpackedDir: path.join(resourcesDir, "app.asar.unpacked"),
+        originalUnpackedDir: path.join(resourcesDir, "_app.asar.unpacked"),
+        preserveDisabled: false,
+        version: "0.1.4",
+        t3Version: "0.1.13",
+        t3CommitHash: null,
+        createdUnpackedLink: false,
+        relaunchExe: null,
+      },
+      { env, spawnHelper: false },
+    );
+
+    expect(readPendingDeferredAction(env)).toBe("uninstall");
+    execFileSync(process.execPath, [scheduled.helperPath, scheduled.jobPath], {
+      timeout: 10_000,
+    });
+
+    expect(fs.readFileSync(appAsar, "utf8")).toBe("stock-bytes");
+    expect(fs.existsSync(originalAsar)).toBe(false);
+    expect(fs.existsSync(runtimeDir)).toBe(false);
+    expect(fs.existsSync(path.join(homeDir, "install-receipt.json"))).toBe(false);
+    expect(fs.existsSync(path.join(homeDir, "disabled"))).toBe(false);
+    expect(fs.existsSync(path.join(homeDir, "contexthud.mjs"))).toBe(false);
+    expect(fs.existsSync(scheduled.jobPath)).toBe(false);
+    expect(fs.existsSync(scheduled.helperPath)).toBe(false);
 
     fs.rmSync(tmp, { recursive: true, force: true });
   });

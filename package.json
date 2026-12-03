@@ -29,6 +29,12 @@
     "esbuild": "^0.28.2",
     "tsx": "^4.19.0",
     "typescript": "^5.8.0",
-    "vitest": "^3.2.0"
+    "vitest": "^4.1.12"
+  },
+  "pnpm": {
+    "supportedArchitectures": {
+      "os": ["current"],
+      "cpu": ["current", "x64", "arm64"]
+    }
   }
 }
