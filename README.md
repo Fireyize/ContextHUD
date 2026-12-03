@@ -16,6 +16,10 @@
   <img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" />
 </p>
 
+<p align="center">
+  <img src="assets/hud-bar.gif" alt="ContextHUD live composer bar" width="560" />
+</p>
+
 ## What it is
 
 When you run long threads and parallel subagents in T3 Code, it is hard to tell how close you are to auto-compaction, whether your prompt cache is still warm, or how much context background subagents are burning without cluttering chat with `/context`. ContextHUD is an unofficial, non-destructive HUD overlay and CLI that reads local T3 Code SQLite state and provider transcripts to give you live, accurate context and token visibility right above the composer.
