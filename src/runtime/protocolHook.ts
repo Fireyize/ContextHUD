@@ -21,6 +21,21 @@ export function injectUiScriptIntoHtml(html: string, scheme: string): string {
   if (html.includes(scriptSrc)) return html;
 
   const tag = `<script defer src="${scriptSrc}"></script>`;
+
+  // Inject before T3 Code's <script type="module"> in <head> so defer execution order
+  // runs ContextHUD's passive WebSocket observer before T3 opens initial sockets.
+  const moduleScriptMatch = /<script\b[^>]*\btype=["']module["']/i.exec(html);
+  if (moduleScriptMatch) {
+    const idx = moduleScriptMatch.index;
+    return `${html.slice(0, idx)}${tag}\n    ${html.slice(idx)}`;
+  }
+
+  const headCloseMatch = /<\/head>/i.exec(html);
+  if (headCloseMatch) {
+    const idx = headCloseMatch.index;
+    return `${html.slice(0, idx)}${tag}\n${html.slice(idx)}`;
+  }
+
   const bodyClose = html.lastIndexOf("</body>");
   if (bodyClose !== -1) {
     return `${html.slice(0, bodyClose)}${tag}\n${html.slice(bodyClose)}`;

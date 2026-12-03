@@ -348,6 +348,8 @@ function formatSourceLabel(source: AgentMetrics["source"]): string {
   switch (source) {
     case "sqlite_turns":
       return "SQLite";
+    case "remote_stream":
+      return "Live stream";
     case "claude_transcript":
       return "Claude log";
     case "antigravity_transcript":

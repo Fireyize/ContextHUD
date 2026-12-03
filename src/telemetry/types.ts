@@ -2,6 +2,7 @@ export type AgentRole = "parent" | "subagent";
 
 export type UsageSource =
   | "sqlite_turns"
+  | "remote_stream"
   | "claude_transcript"
   | "antigravity_transcript"
   | "unavailable";

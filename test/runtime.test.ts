@@ -30,9 +30,22 @@ afterEach(() => {
 });
 
 describe("protocolHook", () => {
-  it("injects ui.js script once before </body> without duplicating", () => {
-    const html = "<html><body><div id='root'></div></body></html>";
-    const once = injectUiScriptIntoHtml(html, "t3code");
+  it("injects ui.js before <script type=\"module\"> in <head> and falls back cleanly without duplicating", () => {
+    const t3Html =
+      '<!doctype html><html><head><title>T3</title><script type="module" crossorigin src="/assets/index-abc.js"></script></head><body><div id="root"></div></body></html>';
+    const patchedT3 = injectUiScriptIntoHtml(t3Html, "t3code");
+    expect(patchedT3).toContain('<script defer src="t3code://app/__contexthud/ui.js"></script>');
+    expect(patchedT3.indexOf("__contexthud/ui.js")).toBeLessThan(
+      patchedT3.indexOf('type="module"'),
+    );
+    expect(injectUiScriptIntoHtml(patchedT3, "t3code")).toBe(patchedT3);
+
+    const headOnlyHtml = "<html><head><title>T3</title></head><body><div id='root'></div></body></html>";
+    const patchedHead = injectUiScriptIntoHtml(headOnlyHtml, "t3code");
+    expect(patchedHead.indexOf("__contexthud/ui.js")).toBeLessThan(patchedHead.indexOf("</head>"));
+
+    const bodyOnlyHtml = "<html><body><div id='root'></div></body></html>";
+    const once = injectUiScriptIntoHtml(bodyOnlyHtml, "t3code");
     expect(once).toContain('<script defer src="t3code://app/__contexthud/ui.js"></script>');
     expect(once.indexOf("__contexthud/ui.js")).toBeLessThan(once.indexOf("</body>"));
 

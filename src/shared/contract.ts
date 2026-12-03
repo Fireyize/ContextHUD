@@ -2,7 +2,7 @@ import type { ThreadSnapshot } from "../telemetry/types.js";
 
 export const CONTEXTHUD_VERSION = "0.2.2";
 export const CONTEXTHUD_SHIM_VERSION = 2;
-export const CONTEXTHUD_PRELOAD_VERSION = 2;
+export const CONTEXTHUD_PRELOAD_VERSION = 3;
 export const CONTEXTHUD_REPO = "Fireyize/ContextHUD";
 export const DEFAULT_UPDATE_MANIFEST_URL = `https://github.com/${CONTEXTHUD_REPO}/releases/latest/download/manifest.json`;
 

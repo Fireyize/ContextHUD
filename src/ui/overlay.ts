@@ -19,6 +19,7 @@ import {
   type OverlayViewModel,
   type SmartCacheViewModel,
 } from "./model.js";
+import { installPassiveWebSocketObserver } from "./remoteTelemetry.js";
 import { parseActiveThreadRoute } from "./route.js";
 import { attachSpecularRim, type SpecularHandle } from "./specular.js";
 import {
@@ -1185,9 +1186,19 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     }
   };
 
+  const remoteStore = installPassiveWebSocketObserver(
+    window as unknown as Record<string, unknown>,
+  );
   let settings: OverlaySettings = DEFAULT_OVERLAY_SETTINGS;
+  let localSnapshot: ThreadSnapshot | null = null;
+  let localSnapshotResolved = false;
+  let remoteSnapshot: ThreadSnapshot | null = null;
   let snapshot: ThreadSnapshot | null = null;
   let activeThreadId: string | null = null;
+
+  const refreshEffectiveSnapshot = (): void => {
+    snapshot = localSnapshot ?? (localSnapshotResolved ? remoteSnapshot : null);
+  };
   const updaterSupported = typeof bridge.checkForUpdates === "function";
   const uninstallSupported = typeof bridge.uninstall === "function";
   let uninstallState: UninstallUiState = { phase: "idle" };
@@ -2130,6 +2141,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   const { signal } = listenerAbort;
   let mutationObserver: MutationObserver | null = null;
   let unsubSnapshot: (() => void) | null = null;
+  let unsubRemote: (() => void) | null = null;
   let unsubUpdateStatus: (() => void) | null = null;
   let onHistoryChange: (() => void) | null = null;
 
@@ -2164,6 +2176,8 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     listenerAbort.abort();
     unsubSnapshot?.();
     unsubSnapshot = null;
+    unsubRemote?.();
+    unsubRemote = null;
     unsubUpdateStatus?.();
     unsubUpdateStatus = null;
     if (onHistoryChange && window.__contexthudOnHistoryChange === onHistoryChange) {
@@ -2519,6 +2533,9 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     if (nextThreadId === activeThreadId) return;
     const prevThreadId = activeThreadId;
     activeThreadId = nextThreadId;
+    localSnapshot = null;
+    localSnapshotResolved = false;
+    remoteSnapshot = nextThreadId ? remoteStore.getSnapshot(nextThreadId) : null;
     snapshot = null;
     lastAnimatedThreadId = null;
     displayedPct = null;
@@ -2557,19 +2574,49 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       beginRouteSettle();
     }
 
-    void bridge.subscribe(nextThreadId).then((initial) => {
-      if (tornDown || activeThreadId !== nextThreadId) return;
-      awaitingInitialSnapshot = false;
-      snapshot = initial;
-      if (isSettingsMounted()) renderBarOnly();
-      else renderAll();
-    });
+    void bridge
+      .subscribe(nextThreadId)
+      .then((initial) => {
+        if (tornDown || activeThreadId !== nextThreadId) return;
+        awaitingInitialSnapshot = false;
+        localSnapshotResolved = true;
+        localSnapshot = initial;
+        remoteSnapshot = remoteStore.getSnapshot(nextThreadId);
+        refreshEffectiveSnapshot();
+        if (isSettingsMounted()) renderBarOnly();
+        else renderAll();
+      })
+      .catch(() => {
+        if (tornDown || activeThreadId !== nextThreadId) return;
+        awaitingInitialSnapshot = false;
+        localSnapshotResolved = true;
+        localSnapshot = null;
+        remoteSnapshot = remoteStore.getSnapshot(nextThreadId);
+        refreshEffectiveSnapshot();
+        if (isSettingsMounted()) renderBarOnly();
+        else renderAll();
+      });
   };
 
   unsubSnapshot = bridge.onSnapshotUpdate((event) => {
     if (tornDown || event.threadId !== activeThreadId) return;
     awaitingInitialSnapshot = false;
-    snapshot = event.snapshot;
+    localSnapshotResolved = true;
+    localSnapshot = event.snapshot;
+    refreshEffectiveSnapshot();
+    if (isSettingsMounted()) {
+      renderBarOnly();
+    } else {
+      renderAll();
+    }
+  });
+
+  unsubRemote = remoteStore.subscribe((updatedThreadId) => {
+    if (tornDown || updatedThreadId !== activeThreadId) return;
+    remoteSnapshot = remoteStore.getSnapshot(updatedThreadId);
+    if (localSnapshot !== null || !localSnapshotResolved) return;
+    awaitingInitialSnapshot = false;
+    refreshEffectiveSnapshot();
     if (isSettingsMounted()) {
       renderBarOnly();
     } else {
@@ -2684,6 +2731,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
 
 function init(): void {
   if (typeof window === "undefined") return;
+  installPassiveWebSocketObserver(window as unknown as Record<string, unknown>);
   const bridge = window.__contexthud;
   if (!bridge) return;
 

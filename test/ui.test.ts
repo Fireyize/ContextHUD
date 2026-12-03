@@ -20,6 +20,7 @@ import {
   renderUpdateSection,
   updatePhaseToStatusMark,
 } from "../src/ui/overlay.js";
+import { resetRemoteTelemetryStoreForTests } from "../src/ui/remoteTelemetry.js";
 import { parseActiveThreadRoute } from "../src/ui/route.js";
 import { renderStatusMarkMarkup } from "../src/ui/statusMark.js";
 
@@ -777,6 +778,7 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    resetRemoteTelemetryStoreForTests();
     for (const fn of cleanups.splice(0)) fn();
   });
 
@@ -1251,5 +1253,131 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     flushRaf();
     flushRaf();
     expect(host.style.display).toBe("none");
+  });
+
+  it("renders remote/linked thread telemetry from passive WebSocket frames when local SQLite returns null", async () => {
+    const env = setupFakeBrowserEnv("#/linked/env-local/env-pi/thread-remote");
+    cleanups.push(env.cleanup);
+
+    let activeSocket: { emitMessage: (data: unknown) => void } | null = null;
+    class FakeWebSocket {
+      private readonly listeners = new Map<string, Array<(evt: { data: unknown }) => void>>();
+      constructor(_url: string) {
+        activeSocket = this;
+      }
+      addEventListener(type: string, fn: (evt: { data: unknown }) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emitMessage(data: unknown): void {
+        for (const fn of this.listeners.get("message") ?? []) fn({ data });
+      }
+    }
+    env.fakeWindow["WebSocket"] = FakeWebSocket;
+
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: async () => null, // Remote thread does not exist in local SQLite.
+      unsubscribe: async () => {},
+      getSettings: async () => DEFAULT_OVERLAY_SETTINGS,
+      setSettings: async (patch) => ({ ...DEFAULT_OVERLAY_SETTINGS, ...patch }),
+      onSnapshotUpdate: () => () => {},
+    };
+
+    mountOverlay(bridge);
+    await flushMicrotasks();
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host")!;
+    expect(host.style.display).toBe("none");
+
+    // T3 opens its remote environment WebSocket through the passively observed constructor.
+    const WsCtor = env.fakeWindow["WebSocket"] as new (url: string) => FakeWebSocket;
+    new WsCtor("ws://pi.local:3773/ws");
+    expect(activeSocket).not.toBeNull();
+
+    activeSocket!.emitMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: 3,
+        values: [
+          {
+            kind: "snapshot",
+            projection: {
+              thread: {
+                id: "thread-remote",
+                title: "Pi Agent",
+                providerInstanceId: "claudeAgent",
+                activeProviderThreadId: "pt-r1",
+              },
+              providerThreads: [
+                {
+                  id: "pt-r1",
+                  driver: "claudeAgent",
+                  appThreadId: "thread-remote",
+                  status: "active",
+                  contextUsage: { usedTokens: 60_000, maxTokens: 200_000 },
+                },
+              ],
+              providerTurns: [
+                {
+                  id: "turn-r1",
+                  providerThreadId: "pt-r1",
+                  ordinal: 1,
+                  status: "completed",
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    usageStatus: "complete",
+                    inputTokens: 60_000,
+                    cachedInputTokens: 50_000,
+                    outputTokens: 2_000,
+                    models: ["claude-sonnet-4-6"],
+                  },
+                },
+              ],
+              subagents: [],
+              runs: [],
+              messages: [],
+            },
+          },
+        ],
+      }),
+    );
+
+    expect(host.style.display).toBe("");
+    expect(host.shadowRoot?.querySelector("[data-lead-pct]")?.textContent).toBe("30%");
+
+    // Live delta updates the remote HUD bar immediately.
+    activeSocket!.emitMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: 3,
+        values: [
+          {
+            kind: "event",
+            sequence: 2,
+            event: {
+              type: "provider-thread.updated",
+              threadId: "thread-remote",
+              occurredAt: "2026-12-03T12:30:00Z",
+              payload: {
+                id: "pt-r1",
+                driver: "claudeAgent",
+                appThreadId: "thread-remote",
+                status: "active",
+                contextUsage: { usedTokens: 100_000, maxTokens: 200_000 },
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    expect(host.shadowRoot?.querySelector("[data-lead-bar]")?.style.width).toBe("50%");
+    expect((host.shadowRoot?.querySelector(".ctx-hit-area") as unknown as { title?: string })?.title).toContain(
+      "100k / 200k",
+    );
   });
 });
