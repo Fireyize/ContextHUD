@@ -10,6 +10,8 @@ CLAUDE.md
 *.local.md
 .agents/
 .claude/
+assets/logo-archive/
+preview-github.html
 
 # Secrets & local data dumps
 .env
