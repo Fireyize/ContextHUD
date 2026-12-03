@@ -2,6 +2,13 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.3] - 2026-12-03
+
+- Add passive cross-device telemetry for remote and linked environments (LAN, Tailscale, VPS, Raspberry Pi, T3 Connect) by observing T3 Code's existing WebSocket stream with zero extra network requests and nothing to install on remote devices. Local threads keep SQLite and transcript files as primary; remote threads use T3's stream plus built-in heuristics and Settings cap overrides.
+- Fix starting-menu bleed and top-of-screen bar flash when opening or switching chats by waiting for composer layout stabilization, clearing stale snapshots on thread changes, requiring a mounted composer in corner pill mode, and recognizing `/issues`, `/pull-requests`, `/usage`, `/workflows`, and `/linked/...` routes.
+- Move the Manage section (Hide HUD / Uninstall ContextHUD) below **Star ContextHUD on GitHub** in Settings, and target update scroll cues directly to the Updates section so Updates and the Star button stay in view together.
+- Bump `minPreloadVersion` to 3 so existing installs updating in-app prompt one clean restart to load the passive observer before T3 Code opens initial WebSockets.
+
 ## [0.2.2] - 2026-12-03
 
 - Fix flickering Smart Cache hover tooltip on Windows by keeping tooltip text static across 1-second countdown ticks.
