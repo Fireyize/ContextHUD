@@ -20,10 +20,16 @@ import {
   type SmartCacheViewModel,
 } from "./model.js";
 import { parseActiveThreadRoute } from "./route.js";
+import {
+  renderStatusMarkMarkup,
+  StatusMarkController,
+  type StatusMarkState,
+} from "./statusMark.js";
 import { OVERLAY_CSS } from "./styles.js";
 
 interface HotReloadUiState {
   readonly popoverMode: PopoverMode;
+  readonly fromHotReload?: boolean;
 }
 
 declare global {
@@ -369,44 +375,70 @@ function hasPendingUpdateBadge(status: UpdateStatus): boolean {
   return status.phase === "available" || status.phase === "staged";
 }
 
-function renderUpdateSection(status: UpdateStatus, supported: boolean): string {
+export function isUpdateFeatured(status: UpdateStatus): boolean {
+  return (
+    status.phase === "available" ||
+    status.phase === "downloading" ||
+    status.phase === "staged" ||
+    status.phase === "updated" ||
+    status.phase === "shim_required"
+  );
+}
+
+export function updatePhaseToStatusMark(phase: UpdateStatus["phase"]): StatusMarkState {
+  if (phase === "checking" || phase === "downloading") return "running";
+  if (phase === "up_to_date" || phase === "updated" || phase === "staged") return "done";
+  if (phase === "error" || phase === "shim_required") return "failed";
+  return "pending";
+}
+
+export function renderUpdateSection(
+  status: UpdateStatus,
+  supported: boolean,
+  markStateOverride?: StatusMarkState,
+): string {
   if (!supported) return "";
 
-  let subText = "Manual check · never auto-updates";
+  const featured = isUpdateFeatured(status);
+  const markState = markStateOverride ?? updatePhaseToStatusMark(status.phase);
+  let subText = "";
   let tone = "";
-  let actionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Check</span></button>`;
+  let inlineActionHtml = "";
+  let ctaActionHtml = "";
 
-  if (status.phase === "checking") {
-    subText = "Checking GitHub Releases…";
-    actionHtml = `<button class="update-btn" type="button" disabled>Checking…</button>`;
+  if (status.phase === "idle") {
+    inlineActionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Check</span></button>`;
+  } else if (status.phase === "checking") {
+    subText = "Checking…";
+    inlineActionHtml = `<button class="update-btn" type="button" disabled>Checking…</button>`;
   } else if (status.phase === "up_to_date") {
-    subText = "You are on the latest release";
+    subText = "Up to date";
     tone = "ok";
-    actionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Check</span></button>`;
+    inlineActionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Check</span></button>`;
   } else if (status.phase === "available" && status.latestVersion) {
-    subText = `v${status.latestVersion} available`;
+    subText = `v${status.latestVersion} is ready`;
     tone = "ok";
-    actionHtml = `<button class="update-btn primary" type="button" data-action="apply-update">${LUCIDE_ICONS.download}<span>Update</span></button>`;
+    ctaActionHtml = `<button class="update-cta-btn" type="button" data-action="apply-update"><span class="update-cta-emoji" aria-hidden="true">✨</span><span>Update to v${escapeHtml(status.latestVersion)}</span></button>`;
   } else if (status.phase === "downloading") {
     subText = status.latestVersion ? `Updating to v${status.latestVersion}…` : "Updating…";
-    actionHtml = `<button class="update-btn primary" type="button" disabled>Updating…</button>`;
+    ctaActionHtml = `<button class="update-cta-btn" type="button" disabled><span class="update-cta-emoji" aria-hidden="true">⚡</span><span>Updating…</span></button>`;
   } else if (status.phase === "updated") {
-    subText = "Updated live · no restart needed";
+    subText = `Updated to v${status.currentVersion}`;
     tone = "ok";
-    actionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Check</span></button>`;
+    inlineActionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Check</span></button>`;
   } else if (status.phase === "staged" && status.latestVersion) {
-    subText = `v${status.latestVersion} verified · restart to apply`;
+    subText = `v${status.latestVersion} ready · restart to finish`;
     tone = "ok";
-    actionHtml = `<button class="update-btn primary" type="button" data-action="relaunch-app">${LUCIDE_ICONS.refresh}<span>Restart</span></button>`;
+    ctaActionHtml = `<button class="update-cta-btn" type="button" data-action="relaunch-app"><span class="update-cta-emoji" aria-hidden="true">🔄</span><span>Restart to apply v${escapeHtml(status.latestVersion)}</span></button>`;
   } else if (status.phase === "shim_required" && status.latestVersion) {
     subText = `v${status.latestVersion} needs installer re-run`;
     tone = "err";
     const href = status.releaseUrl || `${GITHUB_URL}/releases/latest`;
-    actionHtml = `<a class="update-btn" href="${escapeHtml(href)}" target="_blank" rel="noreferrer">Release</a>`;
+    ctaActionHtml = `<a class="update-cta-btn" href="${escapeHtml(href)}" target="_blank" rel="noreferrer"><span class="update-cta-emoji" aria-hidden="true">📦</span><span>Open release</span></a>`;
   } else if (status.phase === "error") {
     subText = status.error || "Update check failed";
     tone = "err";
-    actionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Retry</span></button>`;
+    inlineActionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Retry</span></button>`;
   }
 
   const releaseLinkHtml =
@@ -415,18 +447,26 @@ function renderUpdateSection(status: UpdateStatus, supported: boolean): string {
       ? `<a class="update-link" href="${escapeHtml(status.releaseUrl)}" target="_blank" rel="noreferrer">View release notes</a>`
       : "";
 
+  const subHtml = subText
+    ? `<span class="update-sub"${tone ? ` data-tone="${tone}"` : ""} title="${escapeHtml(subText)}">${escapeHtml(subText)}</span>`
+    : "";
+
   return `
-        <div class="settings-group">
+        <div class="settings-group" data-update-section="true">
           <div class="settings-group-title">Updates</div>
-          <div class="settings-card">
+          <div class="settings-card update-card"${featured ? ' data-featured="true"' : ""}>
             <div class="update-row">
-              <div class="update-meta">
-                <span class="update-title">ContextHUD <span class="update-ver num">v${escapeHtml(status.currentVersion)}</span></span>
-                <span class="update-sub"${tone ? ` data-tone="${tone}"` : ""} title="${escapeHtml(subText)}">${escapeHtml(subText)}</span>
-                ${releaseLinkHtml}
+              <div class="update-lead">
+                <span data-update-mark-slot>${renderStatusMarkMarkup({ status: markState, size: 18, strokeWidth: 2 })}</span>
+                <div class="update-meta">
+                  <span class="update-title">ContextHUD <span class="update-ver num">v${escapeHtml(status.currentVersion)}</span></span>
+                  ${subHtml}
+                  ${releaseLinkHtml}
+                </div>
               </div>
-              ${actionHtml}
+              ${inlineActionHtml}
             </div>
+            ${ctaActionHtml ? `<div class="update-cta-wrap">${ctaActionHtml}</div>` : ""}
           </div>
         </div>`;
 }
@@ -460,14 +500,17 @@ function renderSettingsPopover(
   ];
 
   const cacheStyleOpacity = settings.showSmartCache ? "" : ` style="opacity:0.45;"`;
+  const featuredUpdate = updaterSupported && isUpdateFeatured(updateStatus);
+  const updateHtml = renderUpdateSection(updateStatus, updaterSupported);
 
   return `
-    <div class="popover" role="dialog" aria-label="ContextHUD settings">
+    <div class="popover" data-settings-popover="true" role="dialog" aria-label="ContextHUD settings">
       <div class="pop-header">
         <div class="pop-title">Bar Settings</div>
         <button class="icon-btn" type="button" data-action="close-popover" title="Close">${LUCIDE_ICONS.close}</button>
       </div>
       <div class="pop-body">
+        <div data-update-slot="top">${featuredUpdate ? updateHtml : ""}</div>
         <div class="settings-group">
           <div class="settings-group-title">Display</div>
           <div class="settings-card">
@@ -596,7 +639,7 @@ function renderSettingsPopover(
           </div>
         </div>
 
-        ${renderUpdateSection(updateStatus, updaterSupported)}
+        <div data-update-slot="bottom">${featuredUpdate ? "" : updateHtml}</div>
 
         <a class="github-btn" href="${GITHUB_URL}" target="_blank" rel="noreferrer">
           ${LUCIDE_ICONS.star}
@@ -999,6 +1042,9 @@ function mountOverlay(bridge: ContextHudBridge): void {
   const restoredState = window.__contexthudReloadState;
   delete window.__contexthudReloadState;
   let popoverMode: PopoverMode = restoredState?.popoverMode ?? "none";
+  let pendingHotReloadCelebration = Boolean(restoredState);
+  let updateMark: StatusMarkController | null = null;
+  let celebrationTimer: ReturnType<typeof setTimeout> | null = null;
   let popoverAlign: PopoverAlign = "end";
   let popoverTrigger: PopoverTrigger = null;
   let popoverClickRatio = 0.5;
@@ -1151,8 +1197,73 @@ function mountOverlay(bridge: ContextHudBridge): void {
     lastAnchorKey = "";
   };
 
+  const destroyUpdateMark = (): void => {
+    if (celebrationTimer) {
+      clearTimeout(celebrationTimer);
+      celebrationTimer = null;
+    }
+    updateMark?.destroy();
+    updateMark = null;
+  };
+
+  const triggerHotReloadCelebration = (mark: StatusMarkController): void => {
+    pendingHotReloadCelebration = false;
+    mark.setState("running");
+    if (celebrationTimer) clearTimeout(celebrationTimer);
+    celebrationTimer = setTimeout(() => {
+      celebrationTimer = null;
+      if (!tornDown && updateMark === mark && updateStatus.phase === "updated") {
+        mark.setState("done");
+      }
+    }, 260);
+  };
+
+  const syncUpdateMark = (): void => {
+    const slot = popoverSlot.querySelector<HTMLElement>("[data-update-mark-slot]");
+    if (!slot || !updaterSupported) {
+      destroyUpdateMark();
+      return;
+    }
+    const targetState = updatePhaseToStatusMark(updateStatus.phase);
+    if (updateMark) {
+      slot.replaceChildren(updateMark.element);
+      if (pendingHotReloadCelebration && updateStatus.phase === "updated") {
+        triggerHotReloadCelebration(updateMark);
+      } else {
+        updateMark.setState(targetState);
+      }
+      return;
+    }
+    const markEl = slot.querySelector<HTMLElement>(".status-mark");
+    if (!markEl) return;
+
+    if (pendingHotReloadCelebration && updateStatus.phase === "updated") {
+      updateMark = new StatusMarkController(markEl, { status: "running", size: 18, strokeWidth: 2 });
+      triggerHotReloadCelebration(updateMark);
+    } else {
+      updateMark = new StatusMarkController(markEl, { status: targetState, size: 18, strokeWidth: 2 });
+    }
+  };
+
+  const renderUpdateSectionInPlace = (): boolean => {
+    if (popoverMode !== "settings") return false;
+    const settingsPop = popoverSlot.querySelector<HTMLElement>('[data-settings-popover="true"]');
+    if (!settingsPop) return false;
+    const topSlot = settingsPop.querySelector<HTMLElement>('[data-update-slot="top"]');
+    const bottomSlot = settingsPop.querySelector<HTMLElement>('[data-update-slot="bottom"]');
+    if (!topSlot || !bottomSlot) return false;
+
+    const featured = updaterSupported && isUpdateFeatured(updateStatus);
+    const html = renderUpdateSection(updateStatus, updaterSupported);
+    topSlot.innerHTML = featured ? html : "";
+    bottomSlot.innerHTML = featured ? "" : html;
+    syncUpdateMark();
+    return true;
+  };
+
   const hideAll = (): void => {
     cancelBarAnim();
+    destroyUpdateMark();
     host.style.display = "none";
     popoverMode = "none";
     popoverTrigger = null;
@@ -1467,6 +1578,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
       popoverMode === "none" ||
       (isComposerCorner(settings.corner) && !composerAnchored)
     ) {
+      destroyUpdateMark();
       popoverSlot.innerHTML = "";
       return;
     }
@@ -1484,8 +1596,14 @@ function mountOverlay(bridge: ContextHudBridge): void {
     const prevScrollTop = existingBody?.scrollTop ?? 0;
 
     if (popoverMode === "settings") {
+      const existingMark = updateMark;
       popoverSlot.innerHTML = renderSettingsPopover(settings, updateStatus, updaterSupported);
+      if (existingMark) {
+        updateMark = existingMark;
+      }
+      syncUpdateMark();
     } else {
+      destroyUpdateMark();
       const sideDockShowing =
         composerAnchored &&
         sideDockRoom &&
@@ -1579,6 +1697,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
     if (tornDown) return;
     tornDown = true;
     cancelBarAnim();
+    destroyUpdateMark();
     if (shimmerTimer) {
       clearTimeout(shimmerTimer);
       shimmerTimer = null;
@@ -1625,7 +1744,7 @@ function mountOverlay(bridge: ContextHudBridge): void {
     if (window.__contexthudAppliedReloadToken === status.hotReloadToken) return false;
 
     window.__contexthudAppliedReloadToken = status.hotReloadToken;
-    window.__contexthudReloadState = { popoverMode };
+    window.__contexthudReloadState = { popoverMode, fromHotReload: true };
     teardown();
     void bridge.unsubscribe().catch(() => {});
 
@@ -1654,7 +1773,10 @@ function mountOverlay(bridge: ContextHudBridge): void {
     if (tornDown) return;
     if (maybeHotReloadUi(next)) return;
     updateStatus = next;
-    renderAll();
+    renderBarOnly();
+    if (!renderUpdateSectionInPlace()) {
+      renderPopoverOnly();
+    }
   };
 
   const persistSettings = (patch: Partial<OverlaySettings>, fullRender: boolean): void => {
@@ -1798,13 +1920,13 @@ function mountOverlay(bridge: ContextHudBridge): void {
       persistSettings({ customAutoCompactTokens }, false);
     } else if (action === "check-update" && bridge.checkForUpdates) {
       updateStatus = { ...updateStatus, phase: "checking", error: null };
-      renderPopoverOnly();
+      if (!renderUpdateSectionInPlace()) renderPopoverOnly();
       void bridge.checkForUpdates().then((next) => {
         applyIncomingUpdateStatus(next);
       });
     } else if (action === "apply-update" && bridge.applyUpdate) {
       updateStatus = { ...updateStatus, phase: "downloading", error: null };
-      renderPopoverOnly();
+      if (!renderUpdateSectionInPlace()) renderPopoverOnly();
       void bridge.applyUpdate().then((next) => {
         applyIncomingUpdateStatus(next);
       });

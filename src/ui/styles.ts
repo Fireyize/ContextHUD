@@ -1545,12 +1545,34 @@ button, a {
   pointer-events: none;
 }
 
+.update-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.update-card[data-featured="true"] {
+  border-color: color-mix(in srgb, var(--success, #22c55e) 34%, var(--border, rgba(255, 255, 255, 0.12)));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--success, #22c55e) 8%, var(--card, #18181b)) 0%,
+    color-mix(in srgb, var(--muted, #27272a) 35%, transparent) 100%
+  );
+}
+
 .update-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 9px 10px;
+}
+
+.update-lead {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
 }
 
 .update-meta {
@@ -1578,7 +1600,7 @@ button, a {
 
 .update-sub {
   font-size: 11px;
-  color: var(--muted-foreground, rgba(255, 255, 255, 0.56));
+  color: var(--muted-foreground, rgba(255, 255, 255, 0.62));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1624,15 +1646,83 @@ button, a {
   cursor: default;
 }
 
-.update-btn.primary {
-  background: color-mix(in srgb, var(--success, #22c55e) 18%, transparent);
-  border-color: color-mix(in srgb, var(--success, #22c55e) 48%, transparent);
-  color: var(--success, #22c55e);
+.update-cta-wrap {
+  padding: 0 10px 10px;
 }
 
-.update-btn.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--success, #22c55e) 26%, transparent);
+.update-cta-btn {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--success, #22c55e) 48%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--success, #22c55e) 22%, transparent) 0%,
+    color-mix(in srgb, var(--success, #22c55e) 13%, transparent) 100%
+  );
+  color: var(--foreground, #f4f4f5);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 12%, transparent);
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 160ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.update-cta-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 25%,
+    color-mix(in srgb, #fff 14%, transparent) 50%,
+    transparent 75%
+  );
+  transform: translateX(-120%);
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.update-cta-btn:hover:not(:disabled) {
   border-color: var(--success, #22c55e);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--success, #22c55e) 30%, transparent) 0%,
+    color-mix(in srgb, var(--success, #22c55e) 18%, transparent) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #fff 16%, transparent),
+    0 2px 10px color-mix(in srgb, var(--success, #22c55e) 18%, transparent);
+}
+
+.update-cta-btn:hover:not(:disabled)::after {
+  transform: translateX(120%);
+}
+
+.update-cta-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.update-cta-btn:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.update-cta-emoji {
+  font-size: 12.5px;
+  line-height: 1;
 }
 
 .update-link {
@@ -1648,11 +1738,120 @@ button, a {
   color: var(--foreground, #f4f4f5);
 }
 
+.status-mark {
+  --sm-size: 20px;
+  --sm-stroke: 2;
+  --sm-color: var(--foreground, #f4f4f5);
+  --sm-done: var(--success, #22c55e);
+  --sm-error: var(--destructive, #ef4444);
+  --sm-fill: 0.08;
+  --sm-draw: 240ms;
+  --sm-muted: 0.55;
+  --sm-check-delay: 120ms;
+  --sm-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --sm-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  line-height: 1;
+}
+
+.status-mark__glyph {
+  flex: none;
+  overflow: visible;
+  color: var(--sm-color);
+  transition: color 200ms ease;
+}
+
+.status-mark[data-status="done"] .status-mark__glyph {
+  color: var(--sm-done);
+}
+
+.status-mark[data-status="failed"] .status-mark__glyph {
+  color: var(--sm-error);
+}
+
+.status-mark__track {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: var(--sm-stroke);
+  fill-opacity: 0;
+  stroke-opacity: 0;
+  transition: fill-opacity 180ms ease, stroke-opacity 200ms ease;
+}
+
+.status-mark[data-status="running"] .status-mark__track {
+  stroke-opacity: 0.2;
+}
+
+.status-mark[data-status="done"] .status-mark__track,
+.status-mark[data-status="failed"] .status-mark__track {
+  fill-opacity: var(--sm-fill);
+}
+
+.status-mark__ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--sm-stroke);
+  stroke-linecap: round;
+  opacity: var(--sm-muted);
+  transition: opacity 200ms ease;
+}
+
+.status-mark[data-status="running"] .status-mark__ring,
+.status-mark[data-status="done"] .status-mark__ring,
+.status-mark[data-status="failed"] .status-mark__ring {
+  opacity: 1;
+}
+
+.status-mark__check,
+.status-mark__cross {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--sm-stroke);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1 2;
+  stroke-dashoffset: 1.05;
+  opacity: 0;
+  transition:
+    stroke-dashoffset 160ms var(--sm-ease-out),
+    opacity 0ms linear 160ms;
+}
+
+.status-mark[data-status="done"] .status-mark__check,
+.status-mark[data-status="failed"] .status-mark__cross,
+.status-mark[data-status="cancelled"] .status-mark__cross {
+  stroke-dashoffset: 0;
+  opacity: 1;
+  transition:
+    stroke-dashoffset var(--sm-draw) var(--sm-ease-out) var(--sm-check-delay),
+    opacity 0ms linear var(--sm-check-delay);
+}
+
+@keyframes sm-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .status-mark[data-indeterminate] .status-mark__ring {
+    animation: sm-breathe 1400ms var(--sm-ease-in-out) infinite !important;
+  }
+
+  .status-mark__check,
+  .status-mark__cross {
+    stroke-dashoffset: 0;
   }
 }
 `;

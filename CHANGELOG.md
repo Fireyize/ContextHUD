@@ -2,6 +2,12 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-03
+
+- Fix live model and token telemetry for native Antigravity subagents by matching child transcripts to T3 Code SQLite rows.
+- Add live in-place hot-reload to the one-click HUD updater so compatible updates apply immediately without restarting T3 Code.
+- Redesign the in-HUD Updates card with animated StatusMark morphing icons, top-of-settings placement when an update is ready, and a cleaner full-width update button.
+
 ## [0.1.0] - 2026-12-03
 
 - Initial release verified on T3 Code Desktop 0.1.13.

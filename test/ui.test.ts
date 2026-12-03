@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_OVERLAY_SETTINGS } from "../src/shared/contract.js";
+import { DEFAULT_OVERLAY_SETTINGS, type UpdateStatus } from "../src/shared/contract.js";
 import type { ThreadSnapshot } from "../src/telemetry/types.js";
 import { buildOverlayViewModel, buildSmartCacheViewModel, getContextSeverity } from "../src/ui/model.js";
+import {
+  isUpdateFeatured,
+  renderUpdateSection,
+  updatePhaseToStatusMark,
+} from "../src/ui/overlay.js";
 import { parseActiveThreadRoute } from "../src/ui/route.js";
+import { renderStatusMarkMarkup } from "../src/ui/statusMark.js";
 
 describe("parseActiveThreadRoute", () => {
   it("parses #/<env>/<thread> hashes and ignores reserved routes", () => {
@@ -231,5 +237,56 @@ describe("buildOverlayViewModel", () => {
     const vm = buildOverlayViewModel(emptySnapshot, DEFAULT_OVERLAY_SETTINGS);
     expect(vm.hasThread).toBe(true);
     expect(vm.hasTelemetry).toBe(false);
+  });
+});
+
+describe("Updates card & StatusMark", () => {
+  const baseStatus: UpdateStatus = {
+    phase: "idle",
+    currentVersion: "0.1.1",
+    latestVersion: null,
+    releaseUrl: null,
+    notes: null,
+    checkedAt: null,
+    error: null,
+    minShimVersion: null,
+  };
+
+  it("maps update phases to StatusMark states and features active updates at top of settings", () => {
+    expect(updatePhaseToStatusMark("idle")).toBe("pending");
+    expect(updatePhaseToStatusMark("checking")).toBe("running");
+    expect(updatePhaseToStatusMark("downloading")).toBe("running");
+    expect(updatePhaseToStatusMark("up_to_date")).toBe("done");
+    expect(updatePhaseToStatusMark("updated")).toBe("done");
+    expect(updatePhaseToStatusMark("error")).toBe("failed");
+
+    expect(isUpdateFeatured(baseStatus)).toBe(false);
+    expect(isUpdateFeatured({ ...baseStatus, phase: "up_to_date" })).toBe(false);
+    expect(isUpdateFeatured({ ...baseStatus, phase: "available", latestVersion: "0.1.2" })).toBe(true);
+    expect(isUpdateFeatured({ ...baseStatus, phase: "updated", latestVersion: "0.1.2" })).toBe(true);
+  });
+
+  it("renders clean Updates copy without redundant disclaimer and shows full-width CTA when available", () => {
+    const idleHtml = renderUpdateSection(baseStatus, true);
+    expect(idleHtml).toContain("Updates");
+    expect(idleHtml).toContain("status-mark");
+    expect(idleHtml).not.toContain("never auto-updates");
+
+    const availableHtml = renderUpdateSection(
+      {
+        ...baseStatus,
+        phase: "available",
+        latestVersion: "0.1.2",
+        releaseUrl: "https://github.com/Fireyize/ContextHUD/releases/tag/v0.1.2",
+      },
+      true,
+    );
+    expect(availableHtml).toContain('data-featured="true"');
+    expect(availableHtml).toContain("update-cta-btn");
+    expect(availableHtml).toContain("Update to v0.1.2");
+
+    const mark = renderStatusMarkMarkup({ status: "running", size: 18 });
+    expect(mark).toContain('data-status="running"');
+    expect(mark).toContain('data-indeterminate=""');
   });
 });
