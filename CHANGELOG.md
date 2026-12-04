@@ -2,6 +2,13 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.6] - 2026-12-04
+
+- The Settings panel stays in place while you try different positions, then glides to the HUD's new spot when your mouse leaves it.
+- Add **More display options** in Settings: hide the context percentage, hide the provider logo, and choose a flat or rounded bar end. The color-coded bar defaults to a flat end and the plain bar to a rounded one, and each remembers its own choice.
+- Breakdown rows now fill along one gradient across the whole track, so small values no longer squeeze the full gradient into a dot. Legend dots use a solid color.
+- The README now points to **Uninstall ContextHUD** in Settings, which restores stock T3 Code and removes ContextHUD in one step.
+
 ## [0.2.5] - 2026-12-04
 
 - Fix **Uninstall ContextHUD** in Settings failing with `EISDIR`. Inside T3 Code, Electron's patched `fs` treats `.asar` archives as directories, so the in-app uninstall could not read `app.asar` and misjudged the install. The installer and its exit waiter now use Electron's unpatched `original-fs` and see `app.asar` and `_app.asar` as plain files.
