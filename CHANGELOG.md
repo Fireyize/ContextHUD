@@ -2,6 +2,11 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.5] - 2026-12-04
+
+- Fix **Uninstall ContextHUD** in Settings failing with `EISDIR`. Inside T3 Code, Electron's patched `fs` treats `.asar` archives as directories, so the in-app uninstall could not read `app.asar` and misjudged the install. The installer and its exit waiter now use Electron's unpatched `original-fs` and see `app.asar` and `_app.asar` as plain files.
+- Add a safety guard: rollback, uninstall, and install never remove or replace `_app.asar` unless `app.asar` is positively readable as a stock T3 Code bundle. If it cannot be confirmed, they stop with an error instead of risking T3 Code's original app archive.
+
 ## [0.2.4] - 2026-12-03
 
 - Fix missing HUD bar on idle and previously opened remote/linked chats by passively reading T3 Code's local IndexedDB thread cache (`t3code:connection-runtime`, strictly read-only), observing T3 Code's own thread snapshot HTTP responses (`/api/orchestration/threads/...`), and initializing remote thread state from incremental WebSocket events even without a prior snapshot.
