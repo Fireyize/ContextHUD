@@ -71,7 +71,11 @@ export interface OverlaySettings {
   readonly corner: OverlayCorner;
   readonly barSize: BarSize;
   readonly showTokenCount: boolean;
+  readonly showPercent: boolean;
+  readonly showProviderIcon: boolean;
   readonly showBarBreakdown: boolean;
+  readonly roundedBarEnd: boolean;
+  readonly roundedBarEndColorCoded: boolean;
   readonly showSmartCache: boolean;
   readonly smartCacheStyle: SmartCacheStyle;
   readonly showCompactButton: boolean;
@@ -90,7 +94,11 @@ export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
   corner: "composer-top",
   barSize: "lg",
   showTokenCount: true,
+  showPercent: true,
+  showProviderIcon: true,
   showBarBreakdown: false,
+  roundedBarEnd: true,
+  roundedBarEndColorCoded: false,
   showSmartCache: true,
   smartCacheStyle: "pill",
   showCompactButton: false,

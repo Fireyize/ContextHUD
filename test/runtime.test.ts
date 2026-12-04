@@ -179,6 +179,20 @@ describe("SettingsStore and shim", () => {
       smartCacheStyle: "pill",
       showSubagentSideDock: true,
     });
+    expect(normalizeSettings({ showPercent: "no" as never })).toMatchObject({
+      showPercent: true,
+      showProviderIcon: true,
+      roundedBarEnd: true,
+      roundedBarEndColorCoded: false,
+    });
+    expect(
+      normalizeSettings({ showPercent: false, showProviderIcon: false, roundedBarEnd: false, roundedBarEndColorCoded: true }),
+    ).toMatchObject({
+      showPercent: false,
+      showProviderIcon: false,
+      roundedBarEnd: false,
+      roundedBarEndColorCoded: true,
+    });
     expect(normalizeSettings({ customAutoCompactTokens: 400_000 }).customAutoCompactTokens).toBe(400_000);
     expect(normalizeSettings({ customAutoCompactTokens: 100 }).customAutoCompactTokens).toBeNull();
   });

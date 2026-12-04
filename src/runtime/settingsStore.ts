@@ -67,8 +67,17 @@ export function normalizeSettings(
     barSize,
     showTokenCount:
       typeof raw.showTokenCount === "boolean" ? raw.showTokenCount : base.showTokenCount,
+    showPercent: typeof raw.showPercent === "boolean" ? raw.showPercent : base.showPercent,
+    showProviderIcon:
+      typeof raw.showProviderIcon === "boolean" ? raw.showProviderIcon : base.showProviderIcon,
     showBarBreakdown:
       typeof raw.showBarBreakdown === "boolean" ? raw.showBarBreakdown : base.showBarBreakdown,
+    roundedBarEnd:
+      typeof raw.roundedBarEnd === "boolean" ? raw.roundedBarEnd : base.roundedBarEnd,
+    roundedBarEndColorCoded:
+      typeof raw.roundedBarEndColorCoded === "boolean"
+        ? raw.roundedBarEndColorCoded
+        : base.roundedBarEndColorCoded,
     showSmartCache:
       typeof raw.showSmartCache === "boolean" ? raw.showSmartCache : base.showSmartCache,
     smartCacheStyle,

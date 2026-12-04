@@ -80,6 +80,10 @@ function isComposerCorner(corner: OverlayCorner): boolean {
   return corner === "composer-top" || corner === "composer-bar";
 }
 
+function sideDockSubLabel(corner: OverlayCorner): string {
+  return isComposerCorner(corner) ? "Float subagents in right chat margin" : "Shown inline in corner pill mode";
+}
+
 function getCacheIcon(state: SmartCacheViewModel["state"]): string {
   if (state === "cold") return LUCIDE_ICONS.snowflake;
   if (state === "warming") return LUCIDE_ICONS.clock;
@@ -148,10 +152,14 @@ function renderLeadBarFill(
           `<div class="bar-seg seg-${b.kind}" style="flex:${b.rawTokens} 1 0%" title="${escapeHtml(`${b.label}: ${b.value} (${b.percent}%)`)}"></div>`,
       )
       .join("");
-    return `<div class="bar-fill"${attr} data-severity="${vm.leadSeverity}" data-breakdown="true" style="width:${pctWidth}%">${segs}</div>`;
+    return `<div class="bar-fill lead-fill"${attr} data-severity="${vm.leadSeverity}" data-breakdown="true" style="width:${pctWidth}%">${segs}</div>`;
   }
 
-  return `<div class="bar-fill"${attr} data-severity="${vm.leadSeverity}" style="width:${pctWidth}%"></div>`;
+  return `<div class="bar-fill lead-fill"${attr} data-severity="${vm.leadSeverity}" style="width:${pctWidth}%"></div>`;
+}
+
+function barEndRoundedKey(settings: OverlaySettings): "roundedBarEnd" | "roundedBarEndColorCoded" {
+  return settings.showBarBreakdown ? "roundedBarEndColorCoded" : "roundedBarEnd";
 }
 
 function renderCacheFooter(sc: SmartCacheViewModel): string {
@@ -612,6 +620,7 @@ function renderSettingsPopover(
   updaterSupported: boolean,
   uninstallSupported: boolean,
   uninstallState: UninstallUiState,
+  moreDisplayOpen: boolean,
   markStateOverride?: StatusMarkState,
 ): string {
   const barSizes: readonly { id: BarSize; label: string }[] = [
@@ -705,6 +714,42 @@ function renderSettingsPopover(
               </div>
               <span class="switch" aria-hidden="true"></span>
             </button>
+
+            <div class="settings-divider"></div>
+
+            <button class="more-toggle" type="button" data-action="toggle-more-display" aria-expanded="${moreDisplayOpen}">
+              <span>More display options</span>
+              <span class="chev" data-open="${moreDisplayOpen}">${LUCIDE_ICONS.chevronRight}</span>
+            </button>
+            <div class="sub-collapse" data-more-display-collapse data-open="${moreDisplayOpen}">
+              <div class="sub-collapse-inner">
+                <div class="more-display-body">
+                  <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showPercent" aria-checked="${settings.showPercent}">
+                    <div class="toggle-meta">
+                      <span class="toggle-label">Percentage</span>
+                      <span class="toggle-sub">Context % before the bar</span>
+                    </div>
+                    <span class="switch" aria-hidden="true"></span>
+                  </button>
+
+                  <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showProviderIcon" aria-checked="${settings.showProviderIcon}">
+                    <div class="toggle-meta">
+                      <span class="toggle-label">Provider logo</span>
+                      <span class="toggle-sub">Model provider icon at the start</span>
+                    </div>
+                    <span class="switch" aria-hidden="true"></span>
+                  </button>
+
+                  <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-bar-end-toggle data-key="${barEndRoundedKey(settings)}" aria-checked="${settings[barEndRoundedKey(settings)]}">
+                    <div class="toggle-meta">
+                      <span class="toggle-label">Rounded bar end</span>
+                      <span class="toggle-sub" data-bar-end-sub>${settings.showBarBreakdown ? "Saved for the color-coded bar" : "Saved for the plain bar"}</span>
+                    </div>
+                    <span class="switch" aria-hidden="true"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -733,7 +778,7 @@ function renderSettingsPopover(
             <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showSubagentSideDock" aria-checked="${settings.showSubagentSideDock}">
               <div class="toggle-meta">
                 <span class="toggle-label">Side subagents dock</span>
-                <span class="toggle-sub">${isComposerCorner(settings.corner) ? "Float subagents in right chat margin" : "Shown inline in corner pill mode"}</span>
+                <span class="toggle-sub" data-side-dock-sub>${sideDockSubLabel(settings.corner)}</span>
               </div>
               <span class="switch" aria-hidden="true"></span>
             </button>
@@ -917,6 +962,8 @@ function computeComposerBarSig(
   return [
     vm.provider,
     settings.showTokenCount ? "1" : "0",
+    settings.showPercent ? "1" : "0",
+    settings.showProviderIcon ? "1" : "0",
     settings.showBarBreakdown ? "1" : "0",
     showCachePill ? "1" : "0",
     showCacheBar ? "1" : "0",
@@ -975,8 +1022,8 @@ function renderComposerBarHtml(
       <div class="bar-group">
         <div class="ctx-row">
           <button class="ctx-hit-area" type="button" data-action="toggle-details" data-trigger="bar" aria-expanded="${popoverMode === "details" && popoverTrigger === "bar"}" title="${escapeHtml(barTitle)}">
-            ${renderProviderIcon(vm.provider, 13)}
-            <span class="ctx-pct num" data-lead-pct>${escapeHtml(vm.leadContextLabel)}</span>
+            ${settings.showProviderIcon ? renderProviderIcon(vm.provider, 13) : ""}
+            ${settings.showPercent ? `<span class="ctx-pct num" data-lead-pct>${escapeHtml(vm.leadContextLabel)}</span>` : ""}
             <div class="bar-track" data-lead-track data-severity="${vm.leadSeverity}">
               ${renderLeadBarFill(vm, settings, pctWidth, true)}
             </div>
@@ -1062,9 +1109,9 @@ function renderCornerPillHtml(
     ${noticeHtml}
     <div style="display:inline-flex;align-items:center;gap:6px;pointer-events:auto;">
       <button class="corner-pill" type="button" data-action="toggle-details" data-align="end" aria-expanded="${popoverMode === "details"}" title="Lead context ${escapeHtml(vm.leadContextDetail)} · Total ${escapeHtml(vm.totalTokensLabel)}">
-        ${renderProviderIcon(vm.provider, 13)}
+        ${settings.showProviderIcon ? renderProviderIcon(vm.provider, 13) : ""}
         ${renderContextRing(vm.leadContextPercent, vm.leadSeverity)}
-        <span class="num" data-lead-pct style="font-weight:550;">${escapeHtml(vm.leadContextLabel)}</span>
+        ${settings.showPercent ? `<span class="num" data-lead-pct style="font-weight:550;">${escapeHtml(vm.leadContextLabel)}</span>` : ""}
         ${settings.showTokenCount ? `<span class="muted num" data-lead-tokens style="font-size:11px;">${escapeHtml(vm.leadContextDetail)}</span>` : ""}
         ${cacheHtml}
         ${subHtml}
@@ -1294,6 +1341,8 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   let popoverClickRatio = 0.5;
   let popoverOriginCss = "bottom center";
   let completedOpen = false;
+  let moreDisplayOpen = false;
+  let pinnedPanelRect: { readonly left: number; readonly top: number; readonly width: number; readonly height: number } | null = null;
   const expandedAgents = new Set<string>();
   let lastSubDockDataSig = "";
   let compactNotice: { readonly kind: "ok" | "warn"; readonly text: string } | null = null;
@@ -1985,6 +2034,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   const renderBarOnly = (): void => {
     attachHost();
     root.setAttribute("data-bar-size", settings.barSize);
+    root.setAttribute("data-bar-end", settings[barEndRoundedKey(settings)] ? "round" : "flat");
 
     const vm = buildOverlayViewModel(snapshot, settings);
     if (!settings.enabled || !activeThreadId || !vm.hasThread || !vm.hasTelemetry) {
@@ -2180,8 +2230,51 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     syncComposerClearance();
   };
 
+  const settingsPanelEl = (): HTMLElement | null =>
+    popoverSlot.querySelector<HTMLElement>("[data-settings-popover]");
+
+  const applyPanelPin = (): void => {
+    const pop = settingsPanelEl();
+    if (!pop || !pinnedPanelRect) return;
+    pop.setAttribute("data-pinned", "true");
+    pop.style.left = `${pinnedPanelRect.left}px`;
+    pop.style.top = `${pinnedPanelRect.top}px`;
+    pop.style.width = `${pinnedPanelRect.width}px`;
+    pop.style.height = `${pinnedPanelRect.height}px`;
+  };
+
+  const pinSettingsPanel = (): void => {
+    if (pinnedPanelRect) return;
+    const pop = settingsPanelEl();
+    if (!pop) return;
+    const r = pop.getBoundingClientRect();
+    pinnedPanelRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+    applyPanelPin();
+  };
+
+  const releasePanelPin = (): void => {
+    if (!pinnedPanelRect) return;
+    pinnedPanelRect = null;
+    const pop = settingsPanelEl();
+    if (!pop) return;
+    const first = pop.getBoundingClientRect();
+    pop.removeAttribute("data-pinned");
+    pop.style.left = pop.style.top = pop.style.width = pop.style.height = "";
+    const last = pop.getBoundingClientRect();
+    const dx = first.left - last.left;
+    const dy = first.top - last.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+    pop.style.transition = "none";
+    pop.style.transform = `translate(${dx}px, ${dy}px)`;
+    void pop.offsetWidth;
+    pop.style.transition = "transform 520ms cubic-bezier(0.22, 1, 0.36, 1)";
+    pop.style.transform = "";
+    pop.addEventListener("transitionend", () => { pop.style.transition = ""; }, { once: true });
+  };
+
   const renderPopoverOnly = (): void => {
     const vm = buildOverlayViewModel(snapshot, settings);
+    if (popoverMode !== "settings") pinnedPanelRect = null;
     if (
       !settings.enabled ||
       settings.hidden ||
@@ -2193,6 +2286,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     ) {
       destroyUpdateMark();
       destroyGithubSpecular();
+      pinnedPanelRect = null;
       popoverSlot.innerHTML = "";
       return;
     }
@@ -2220,8 +2314,10 @@ export function mountOverlay(bridge: ContextHudBridge): void {
         updaterSupported,
         uninstallSupported,
         uninstallState,
+        moreDisplayOpen,
         markOverride,
       );
+      applyPanelPin();
       if (existingMark) {
         updateMark = existingMark;
       }
@@ -2576,7 +2672,11 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     } else if (action === "toggle-setting") {
       const key = target.dataset["key"] as
         | "showTokenCount"
+        | "showPercent"
+        | "showProviderIcon"
         | "showBarBreakdown"
+        | "roundedBarEnd"
+        | "roundedBarEndColorCoded"
         | "showSmartCache"
         | "showCompactButton"
         | "showSubagentSideDock"
@@ -2591,6 +2691,23 @@ export function mountOverlay(bridge: ContextHudBridge): void {
         if (wrap) wrap.style.opacity = nextVal ? "" : "0.45";
       }
       persistSettings({ [key]: nextVal }, false);
+      if (key === "showBarBreakdown") {
+        const endToggle = popoverSlot.querySelector<HTMLElement>("[data-bar-end-toggle]");
+        if (endToggle) {
+          const endKey = barEndRoundedKey(settings);
+          endToggle.dataset["key"] = endKey;
+          endToggle.setAttribute("aria-checked", String(settings[endKey]));
+          const sub = endToggle.querySelector<HTMLElement>("[data-bar-end-sub]");
+          if (sub) sub.textContent = nextVal ? "Saved for the color-coded bar" : "Saved for the plain bar";
+        }
+      }
+    } else if (action === "toggle-more-display") {
+      moreDisplayOpen = !moreDisplayOpen;
+      target.setAttribute("aria-expanded", String(moreDisplayOpen));
+      target.querySelector(".chev")?.setAttribute("data-open", String(moreDisplayOpen));
+      popoverSlot
+        .querySelector("[data-more-display-collapse]")
+        ?.setAttribute("data-open", String(moreDisplayOpen));
     } else if (action === "set-bar-size") {
       const value = target.dataset["value"] as BarSize | undefined;
       if (!value) return;
@@ -2615,7 +2732,19 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       const value = target.dataset["value"] as OverlayCorner | undefined;
       if (!value) return;
       popoverAlign = "end";
-      persistSettings({ corner: value, expanded: false }, true);
+      if (!isSettingsMounted()) {
+        persistSettings({ corner: value, expanded: false }, true);
+        return;
+      }
+      pinSettingsPanel();
+      popoverSlot.setAttribute("data-align", "end");
+      popoverSlot.querySelectorAll<HTMLElement>('[data-action="set-corner"]').forEach((b) => {
+        const v = b.dataset["value"] as OverlayCorner;
+        b.setAttribute("aria-pressed", String(isComposerCorner(value) ? isComposerCorner(v) : v === value));
+      });
+      const dockSub = popoverSlot.querySelector<HTMLElement>("[data-side-dock-sub]");
+      if (dockSub) dockSub.textContent = sideDockSubLabel(value);
+      persistSettings({ corner: value, expanded: false }, false);
     } else if (action === "set-cap") {
       const raw = (target.dataset["value"] ?? "").trim();
       const customAutoCompactTokens = raw.length > 0 ? Number.parseInt(raw, 10) : null;
@@ -2687,6 +2816,15 @@ export function mountOverlay(bridge: ContextHudBridge): void {
           if (!renderManageSectionInPlace()) renderPopoverOnly();
         });
     }
+  });
+
+  root.addEventListener("pointerout", (event) => {
+    if (!pinnedPanelRect) return;
+    const pop = settingsPanelEl();
+    if (!pop || !pop.contains(event.target as Node)) return;
+    const next = event.relatedTarget as Node | null;
+    if (next && pop.contains(next)) return;
+    releasePanelPin();
   });
 
   root.addEventListener("keydown", (event) => {

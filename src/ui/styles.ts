@@ -140,6 +140,10 @@ button, a {
     inset 0 1px 0 rgba(255, 255, 255, 0.32);
 }
 
+.root[data-bar-end="flat"] .lead-fill {
+  border-radius: 0;
+}
+
 .bar-fill[data-breakdown="true"] {
   display: flex;
   background: transparent;
@@ -739,6 +743,13 @@ button, a {
   transform-origin: bottom right;
 }
 
+.popover[data-pinned="true"] {
+  position: fixed;
+  margin: 0 !important;
+  max-height: none;
+  animation: none;
+}
+
 @keyframes t3t-pop {
   from { opacity: 0; transform: translateY(7px) scale(0.97); }
   to   { opacity: 1; transform: translateY(0) scale(1); }
@@ -938,6 +949,36 @@ button, a {
   height: 1px;
   background: var(--border, rgba(255, 255, 255, 0.07));
   margin: 1px 0;
+}
+
+.more-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground, rgba(255, 255, 255, 0.62));
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.more-toggle:hover {
+  color: var(--foreground, #f4f4f5);
+}
+
+[data-more-display-collapse] {
+  margin-top: -8px;
+}
+
+.more-display-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
 }
 
 .settings-sub-control {
@@ -1297,7 +1338,14 @@ button, a {
   flex: none;
 }
 
+.bk-dot.seg-cached   { background: #10b981; }
+.bk-dot.seg-uncached { background: #0ea5e9; }
+.bk-dot.seg-write    { background: #f59e0b; }
+.bk-dot.seg-output   { background: #a855f7; }
+.bk-dot.seg-thinking { background: #ec4899; }
+
 .bk-track {
+  container-type: inline-size;
   height: 8px;
   border-radius: 999px;
   background: linear-gradient(
@@ -1316,6 +1364,7 @@ button, a {
 .bk-fill {
   height: 100%;
   border-radius: 999px;
+  background-size: 100cqw 100%;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
   transition: width 380ms cubic-bezier(0.22, 1, 0.36, 1);
 }
