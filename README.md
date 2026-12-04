@@ -34,7 +34,7 @@ T3’s built-in Context window setting shows reported usage. ContextHUD measures
 
 ## Quick start
 
-You’ll need T3 Code Desktop and Node.js 22.5+. This unofficial overlay loads when T3 starts. The installer keeps T3’s original app archive, and the uninstall command restores it.
+You’ll need T3 Code Desktop and Node.js 22.5+. This unofficial overlay loads when T3 starts. The installer keeps T3’s original app archive. To remove ContextHUD, click **Uninstall ContextHUD** at the bottom of the HUD’s settings panel. It restores that archive, deletes ContextHUD’s files and restarts T3.
 
 ### What happens to my conversations?
 
@@ -78,11 +78,14 @@ https://github.com/Fireyize/ContextHUD/releases/tag/v0.2.5
 Compare the CLI's SHA-256 with its entry in SHA256SUMS.txt. Stop on mismatch.
 Review the tagged startup shim, telemetry readers, and release downloader in the v0.2.5 source tree at https://github.com/Fireyize/ContextHUD/tree/v0.2.5/src. If the code differs from the data handling described here, stop and tell me what differs. Run node ./contexthud.mjs install after verification.
 On Windows, leave T3 open during install and tell me when to close it normally.
+When you're done, tell me that Uninstall ContextHUD at the bottom of the HUD's settings panel removes it and restores stock T3.
 ```
 
 ### What installation changes
 
-The installer saves T3’s original app as `_app.asar` and puts a small loader at `app.asar`. If loading the HUD throws an error, the loader catches it and continues to T3’s original app. On Windows, if T3 is open, a one-time helper finishes the swap on exit and reopens T3. To restore the stock archive and remove ContextHUD, run:
+The installer saves T3’s original app as `_app.asar` and puts a small loader at `app.asar`. If loading the HUD throws an error, the loader catches it and continues to T3’s original app. On Windows, if T3 is open, a one-time helper finishes the swap on exit and reopens T3.
+
+To restore the stock archive and remove ContextHUD, click **Uninstall ContextHUD** at the bottom of the HUD’s settings panel and confirm. It deletes `~/.t3/contexthud` and restarts T3. From a terminal, run:
 
 ```sh
 node "$HOME/.t3/contexthud/contexthud.mjs" uninstall
@@ -128,7 +131,7 @@ node dist/cli/index.js install
 - **Auto-compact aware context bar.** Detects your real compaction limit from Claude settings/environment variables and Codex config so 100% on the bar reflects when compaction actually triggers, with optional manual caps (`200k`, `400k`, `500k`, `1M`, or any custom cap like `180k` or `1.5M`).
 - **Smart Cache warmth and timer.** Reads exact 5-minute and 1-hour ephemeral cache TTLs from Claude transcripts and learns empirical cache windows for Codex and Antigravity from consecutive turns, displayed as a warm, warming, cooling, or cold pill or bar.
 - **Live subagents side dock.** Tracks running and completed subagents across Claude, Codex, Antigravity, and OpenCode—even across mid-thread provider handoffs—with expandable uncached, cached, cache-create, and output token breakdowns.
-- **Customizable composer or corner placement.** Docks cleanly above the T3 Code composer or floats in any screen corner with configurable bar height, toggles, and a one-click `/compact` shortcut, isolated in a Shadow DOM without mutating T3 Code's React tree.
+- **Customizable composer or corner placement.** Docks cleanly above the T3 Code composer or floats in any screen corner with configurable bar height, a flat or rounded bar end, optional percentage and provider logo, and a one-click `/compact` shortcut, isolated in a Shadow DOM without mutating T3 Code's React tree.
 - **Resets cleanly on `/clear` and compaction.** Detects conversation resets and clears stale occupancy immediately while preserving cumulative thread token totals across the session.
 - **Non-destructive install and live hot-reload updates.** Uses a fail-open Electron bootstrap shim that keeps T3 Code's stock `app.asar` intact as `_app.asar`, finishes Windows installs cleanly on close, and includes a SHA-256 verified one-click Update button in HUD Settings that hot-reloads compatible updates in place without restarting T3 Code (never auto-updates in the background).
 - **Read-only CLI inspector.** Query recent threads, active subagents, or JSON telemetry snapshots straight from your terminal with `contexthud inspect` without installing the overlay.
