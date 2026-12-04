@@ -38,21 +38,21 @@ You’ll need T3 Code Desktop and Node.js 22.5+. This unofficial overlay loads w
 
 ### What happens to my conversations?
 
-In v0.2.5 the HUD opens T3’s SQLite database read-only and parses provider transcripts on your computer. It builds an in-memory view with thread and agent titles, models, timestamps, token counts, and cache information. Some matching uses message text. For example, the Antigravity reader compares a child’s initial prompt with T3’s record to credit its tokens to the right child. The desktop runtime sends the resulting view to the overlay inside T3. [SQLite reader](https://github.com/Fireyize/ContextHUD/blob/v0.2.5/src/telemetry/sqliteReader.ts) · [Child matching](https://github.com/Fireyize/ContextHUD/blob/v0.2.5/src/telemetry/monitor.ts) · [Desktop runtime](https://github.com/Fireyize/ContextHUD/blob/v0.2.5/src/runtime/main.ts)
+In v0.2.6 the HUD opens T3’s SQLite database read-only and parses provider transcripts on your computer. It builds an in-memory view with thread and agent titles, models, timestamps, token counts, and cache information. Some matching uses message text. For example, the Antigravity reader compares a child’s initial prompt with T3’s record to credit its tokens to the right child. The desktop runtime sends the resulting view to the overlay inside T3. [SQLite reader](https://github.com/Fireyize/ContextHUD/blob/v0.2.6/src/telemetry/sqliteReader.ts) · [Child matching](https://github.com/Fireyize/ContextHUD/blob/v0.2.6/src/telemetry/monitor.ts) · [Desktop runtime](https://github.com/Fireyize/ContextHUD/blob/v0.2.6/src/runtime/main.ts)
 
-T3 and your providers keep their existing history. ContextHUD keeps its own settings, installation files, and a local runtime error log. For linked threads it reads events on T3’s existing connection and records already cached by T3. The release downloader requests a manifest and files from GitHub Releases. Its GET requests identify the ContextHUD version and carry no prompts, transcripts, or usage snapshots. [Linked-thread reader](https://github.com/Fireyize/ContextHUD/blob/v0.2.5/src/ui/remoteTelemetry.ts) · [Release requests](https://github.com/Fireyize/ContextHUD/blob/v0.2.5/src/updater/client.ts)
+T3 and your providers keep their existing history. ContextHUD keeps its own settings, installation files, and a local runtime error log. For linked threads it reads events on T3’s existing connection and records already cached by T3. The release downloader requests a manifest and files from GitHub Releases. Its GET requests identify the ContextHUD version and carry no prompts, transcripts, or usage snapshots. [Linked-thread reader](https://github.com/Fireyize/ContextHUD/blob/v0.2.6/src/ui/remoteTelemetry.ts) · [Release requests](https://github.com/Fireyize/ContextHUD/blob/v0.2.6/src/updater/client.ts)
 
 ### For developers
 
-To install the overlay, run the block for your platform in an empty folder. It downloads the v0.2.5 CLI and checks its SHA-256 before running it.
+To install the overlay, run the block for your platform in an empty folder. It downloads the v0.2.6 CLI and checks its SHA-256 before running it.
 
 **Windows PowerShell**
 
 ```powershell
 & {
   $cli = './contexthud.mjs'
-  Invoke-WebRequest 'https://github.com/Fireyize/ContextHUD/releases/download/v0.2.5/contexthud.mjs' -OutFile $cli -ErrorAction Stop
-  if ((Get-FileHash $cli -Algorithm SHA256).Hash -ne '4fa7feea64970e336bc5c28f18e5c66c2b5d7b545eaf5d415cea8ed24cb3efd7') { throw 'Checksum mismatch' }
+  Invoke-WebRequest 'https://github.com/Fireyize/ContextHUD/releases/download/v0.2.6/contexthud.mjs' -OutFile $cli -ErrorAction Stop
+  if ((Get-FileHash $cli -Algorithm SHA256).Hash -ne '808388928ddf00ac1370584b2a502deaecf8727ca98fa47eafefa2073d89e56e') { throw 'Checksum mismatch' }
   node $cli install
 }
 ```
@@ -60,8 +60,8 @@ To install the overlay, run the block for your platform in an empty folder. It d
 **macOS / Linux**
 
 ```sh
-curl -fL https://github.com/Fireyize/ContextHUD/releases/download/v0.2.5/contexthud.mjs -o contexthud.mjs &&
-  printf '%s  %s\n' 4fa7feea64970e336bc5c28f18e5c66c2b5d7b545eaf5d415cea8ed24cb3efd7 contexthud.mjs | shasum -a 256 -c - &&
+curl -fL https://github.com/Fireyize/ContextHUD/releases/download/v0.2.6/contexthud.mjs -o contexthud.mjs &&
+  printf '%s  %s\n' 808388928ddf00ac1370584b2a502deaecf8727ca98fa47eafefa2073d89e56e contexthud.mjs | shasum -a 256 -c - &&
   node ./contexthud.mjs install
 ```
 
@@ -73,10 +73,10 @@ When you want your agent to install the overlay, copy this request into it:
 
 ```text
 Install the ContextHUD overlay on T3 Code Desktop. Check for Node.js 22.5+.
-Download contexthud.mjs and SHA256SUMS.txt from the v0.2.5 release:
-https://github.com/Fireyize/ContextHUD/releases/tag/v0.2.5
+Download contexthud.mjs and SHA256SUMS.txt from the v0.2.6 release:
+https://github.com/Fireyize/ContextHUD/releases/tag/v0.2.6
 Compare the CLI's SHA-256 with its entry in SHA256SUMS.txt. Stop on mismatch.
-Review the tagged startup shim, telemetry readers, and release downloader in the v0.2.5 source tree at https://github.com/Fireyize/ContextHUD/tree/v0.2.5/src. If the code differs from the data handling described here, stop and tell me what differs. Run node ./contexthud.mjs install after verification.
+Review the tagged startup shim, telemetry readers, and release downloader in the v0.2.6 source tree at https://github.com/Fireyize/ContextHUD/tree/v0.2.6/src. If the code differs from the data handling described here, stop and tell me what differs. Run node ./contexthud.mjs install after verification.
 On Windows, leave T3 open during install and tell me when to close it normally.
 When you're done, tell me that Uninstall ContextHUD at the bottom of the HUD's settings panel removes it and restores stock T3.
 ```
@@ -93,9 +93,9 @@ node "$HOME/.t3/contexthud/contexthud.mjs" uninstall
 
 ### Review the release
 
-The CLI runs with your Node process’s permissions. To review what the inspector reads, follow the [v0.2.5 CLI entry point](https://github.com/Fireyize/ContextHUD/blob/v0.2.5/src/cli/index.ts) into the [telemetry readers](https://github.com/Fireyize/ContextHUD/tree/v0.2.5/src/telemetry). For the overlay, the [startup shim](https://github.com/Fireyize/ContextHUD/blob/v0.2.5/src/runtime/shim.ts) and [release downloader](https://github.com/Fireyize/ContextHUD/blob/v0.2.5/src/updater/client.ts) show how it starts and retrieves updates.
+The CLI runs with your Node process’s permissions. To review what the inspector reads, follow the [v0.2.6 CLI entry point](https://github.com/Fireyize/ContextHUD/blob/v0.2.6/src/cli/index.ts) into the [telemetry readers](https://github.com/Fireyize/ContextHUD/tree/v0.2.6/src/telemetry). For the overlay, the [startup shim](https://github.com/Fireyize/ContextHUD/blob/v0.2.6/src/runtime/shim.ts) and [release downloader](https://github.com/Fireyize/ContextHUD/blob/v0.2.6/src/updater/client.ts) show how it starts and retrieves updates.
 
-The [v0.2.5 release build](https://github.com/Fireyize/ContextHUD/actions/runs/47317429668) ran the project's checks, built the tagged source and published the assets. The CLI digest above was checked against the downloadable file. The project publishes both the file and its checksum. In the standalone quick start, that checksum covers the CLI. The CLI then downloads the runtime for its version and checks each file size and SHA-256 against the published release manifest. At startup, the loader runs the installed runtime inside T3 before opening the original app. See the [tagged release workflow](https://github.com/Fireyize/ContextHUD/blob/v0.2.5/.github/workflows/release.yml) for the build steps.
+The [v0.2.6 release build](https://github.com/Fireyize/ContextHUD/actions/runs/47322681825) ran the project's checks, built the tagged source and published the assets. The CLI digest above was checked against the downloadable file. The project publishes both the file and its checksum. In the standalone quick start, that checksum covers the CLI. The CLI then downloads the runtime for its version and checks each file size and SHA-256 against the published release manifest. At startup, the loader runs the installed runtime inside T3 before opening the original app. See the [tagged release workflow](https://github.com/Fireyize/ContextHUD/blob/v0.2.6/.github/workflows/release.yml) for the build steps.
 
 <details>
 <summary>CLI commands and building from source</summary>
