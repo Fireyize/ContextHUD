@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import fs from "node:fs";
+import fs from "./realFs.js";
 import os from "node:os";
 import path from "node:path";
 
@@ -74,7 +74,13 @@ export function generateDeferredHelperSource(): string {
   return `'use strict';
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
+// Under ELECTRON_RUN_AS_NODE, node:fs treats .asar archives as directories; use the unpatched fs.
+const fs = (() => {
+  if (process.versions.electron) {
+    try { return require('original-fs'); } catch {}
+  }
+  return require('node:fs');
+})();
 const os = require('node:os');
 const path = require('node:path');
 

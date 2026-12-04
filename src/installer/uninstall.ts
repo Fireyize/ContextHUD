@@ -1,8 +1,9 @@
-import fs from "node:fs";
+import fs from "./realFs.js";
 import os from "node:os";
 import path from "node:path";
 
 import { CONTEXTHUD_VERSION } from "../shared/contract.js";
+import { readAsarPackageJson } from "./asar.js";
 import { resolveContextHudHome, resolveReceiptPath } from "../shared/paths.js";
 import { detectWindowsT3Executable, scheduleDeferredInstall } from "./deferred.js";
 import { detectT3Install, type DetectedT3Install } from "./detect.js";
@@ -67,6 +68,11 @@ export function readReceipt(env?: NodeJS.ProcessEnv): InstallReceipt | null {
     // Missing or unreadable receipt.
   }
   return null;
+}
+
+export function isReadableStockAsar(asarPath: string): boolean {
+  const pkg = readAsarPackageJson(asarPath);
+  return pkg !== null && pkg["contexthudShim"] !== true && pkg["main"] !== "index.js";
 }
 
 function isSafeHomeToRemove(dirPath: string): boolean {
@@ -210,6 +216,15 @@ function rollbackOrUninstall(
     fs.rmSync(tempOldShim, { force: true });
   } else if (install.hasOriginalBackup) {
     // T3 Code already overwrote app.asar with a fresh stock bundle; remove stale _app.asar.
+    // Only delete it when app.asar is positively readable as a stock bundle. If app.asar
+    // cannot be read, _app.asar may be T3's only real copy, so refuse instead of deleting it.
+    if (!isReadableStockAsar(install.appAsarPath)) {
+      throw new InstallError(
+        "BACKUP_MISSING",
+        `Refusing to remove ${install.originalAsarPath}: could not confirm that ${install.appAsarPath} is a stock T3 Code bundle. ` +
+          "Close T3 Code and run the uninstall command from a terminal.",
+      );
+    }
     fs.rmSync(install.originalAsarPath, { force: true });
   }
 

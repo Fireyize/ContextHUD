@@ -109,6 +109,23 @@ describe("ASAR packer and reader", () => {
 });
 
 describe("installer lifecycle", () => {
+  it("never deletes _app.asar when app.asar cannot be read (Electron asar-as-directory regression)", () => {
+    const root = makeTempDir();
+    const fake = createFakeT3Install(root, "0.1.13");
+    installContextHud({ appDir: fake.appDir, runtimeSourceDir: fake.runtimeSourceDir, env: fake.env });
+
+    const appAsar = path.join(fake.resourcesDir, "app.asar");
+    const originalAsar = path.join(fake.resourcesDir, "_app.asar");
+    const originalBytes = fs.readFileSync(originalAsar);
+    // Simulate Electron's patched fs: the shim app.asar is unreadable as an archive, so it is not
+    // recognised as the shim and the stale-backup branch would otherwise delete _app.asar.
+    fs.writeFileSync(appAsar, "not an asar archive");
+
+    expect(() => uninstallContextHud({ appDir: fake.appDir, env: fake.env })).toThrow(/Refusing to remove/);
+    expect(fs.readFileSync(originalAsar)).toEqual(originalBytes);
+    expect(fs.existsSync(appAsar)).toBe(true);
+  });
+
   it("installs, idempotently updates, disables, recovers from T3 update, rolls back, and uninstalls cleanly", async () => {
     const root = makeTempDir();
     const fake = createFakeT3Install(root, "0.1.13");

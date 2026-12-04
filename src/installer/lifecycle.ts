@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import fs from "./realFs.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,6 +24,7 @@ import { detectT3Install, type DetectedT3Install } from "./detect.js";
 import {
   InstallError,
   isLockError,
+  isReadableStockAsar,
   readReceipt,
   removeContextHudHome,
   requireInstall,
@@ -262,6 +263,14 @@ export function installContextHud(options: LifecycleOptions = {}): InstallResult
     // Stock app.asar (fresh install or T3 Code auto-update replaced our shim).
     // Do not write to ~/.t3/contexthud until the swap succeeds or a deferred waiter is scheduled.
     buildShimAsar(install.appAsarPath, tempAsar, shimSource);
+
+    if (fs.existsSync(install.originalAsarPath) && !isReadableStockAsar(install.appAsarPath)) {
+      fs.rmSync(tempAsar, { force: true });
+      throw new InstallError(
+        "BACKUP_MISSING",
+        `Refusing to replace ${install.originalAsarPath}: could not confirm that ${install.appAsarPath} is a stock T3 Code bundle.`,
+      );
+    }
 
     try {
       if (fs.existsSync(install.originalAsarPath)) {

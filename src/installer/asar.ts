@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
+import fs from "./realFs.js";
 
 interface AsarFileEntry {
   readonly size: number;
