@@ -56,6 +56,10 @@ const COMPOSER_STACK_SELECTOR = '[data-chat-composer-stack="true"]';
 const COMPOSER_OVERLAY_SELECTOR = '[data-chat-composer-overlay="true"]';
 const ATTACHED_BANNER_SELECTOR = '[data-composer-banner-surface="attached"]';
 const MAX_STACK_BANNER_RISE_PX = 360;
+// Matches the 14px corner inset in styles.ts; the gap is the breathing room kept above the composer.
+const CORNER_EDGE_PX = 14;
+const CORNER_COMPOSER_GAP_PX = 8;
+const CORNER_SQUEEZE_MAX = 3;
 const CLEARANCE_STYLE_ATTR = "data-contexthud-clearance-style";
 const CLEARANCE_TARGET_ATTR = "data-contexthud-clearance";
 const CLEARANCE_CSS_VAR = "--contexthud-composer-clearance";
@@ -90,6 +94,11 @@ function getCacheIcon(state: SmartCacheViewModel["state"]): string {
   return LUCIDE_ICONS.flame;
 }
 
+// "Cache 99%" -> "99%": the label the corner pill keeps when it has to shrink.
+function cacheShortLabel(label: string): string {
+  return label.replace(/^Cache\s+/i, "");
+}
+
 function renderCachePill(sc: SmartCacheViewModel, interactive = true): string {
   const tag = interactive ? "button" : "span";
   const attrs = interactive ? ` type="button" data-action="toggle-details" data-trigger="cache"` : "";
@@ -98,7 +107,8 @@ function renderCachePill(sc: SmartCacheViewModel, interactive = true): string {
   return `
     <${tag} class="cache-pill num"${attrs} data-cache-state="${sc.state}" title="${escapeHtml(sc.pillTitle)}">
       <span class="cache-pill-icon" data-cache-icon>${getCacheIcon(sc.state)}</span>
-      <span data-cache-label>${escapeHtml(sc.pillLabel)}</span>
+      <span class="cache-label-full" data-cache-label>${escapeHtml(sc.pillLabel)}</span>
+      <span class="cache-label-short" data-cache-short>${escapeHtml(cacheShortLabel(sc.pillLabel))}</span>
       <span class="cache-pill-sep" data-cache-sep${sepHidden}>·</span>
       <span class="cache-pill-timer" data-cache-timer${sepHidden}>${escapeHtml(sc.compactTimer)}</span>
     </${tag}>
@@ -1456,6 +1466,10 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     shadow.querySelectorAll<HTMLElement>("[data-cache-label]").forEach((el) => {
       if (el.textContent !== sc.pillLabel) el.textContent = sc.pillLabel;
     });
+    shadow.querySelectorAll<HTMLElement>("[data-cache-short]").forEach((el) => {
+      const short = cacheShortLabel(sc.pillLabel);
+      if (el.textContent !== short) el.textContent = short;
+    });
     shadow.querySelectorAll<HTMLElement>("[data-cache-sep]").forEach((el) => {
       el.style.display = showTimer ? "" : "none";
     });
@@ -1963,6 +1977,63 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     return true;
   };
 
+  // Corner pill modes sit at the window edge, so a narrow chat pane can push the composer
+  // underneath them. When they collide, the pill sheds detail one step at a time
+  // (1: "Cache" word, 2: cache percent, 3: token count). Only if the smallest pill still
+  // collides does it lift to sit just above the composer.
+  const setCornerSqueeze = (level: number): void => {
+    const next = String(level);
+    if (host.getAttribute("data-squeeze") !== next) host.setAttribute("data-squeeze", next);
+  };
+
+  const syncCornerFit = (composerRect?: DOMRect | null): void => {
+    if (composerAnchored) {
+      setCornerSqueeze(0);
+      return;
+    }
+    const corner = host.getAttribute("data-corner");
+    const bottomCorner = corner === "bottom-right" || corner === "bottom-left";
+    const c =
+      bottomCorner && host.style.display !== "none" && barSlot.childElementCount > 0
+        ? composerRect === undefined
+          ? findVisibleComposer()?.rect ?? null
+          : composerRect
+        : null;
+    const gap = CORNER_COMPOSER_GAP_PX;
+    const overlaps = (): boolean => {
+      if (!c) return false;
+      const bar = barSlot.getBoundingClientRect();
+      if (bar.width <= 0 || bar.height <= 0) return false;
+      const restBottom = window.innerHeight - CORNER_EDGE_PX;
+      const restTop = restBottom - bar.height;
+      const overlapsX = bar.left < c.right + gap && bar.right > c.left - gap;
+      const overlapsY = restTop < c.bottom + gap && restBottom > c.top - gap;
+      return overlapsX && overlapsY;
+    };
+
+    let level = 0;
+    setCornerSqueeze(level);
+    while (level < CORNER_SQUEEZE_MAX && overlaps()) {
+      level += 1;
+      setCornerSqueeze(level);
+    }
+
+    let lift = "";
+    let maxPop = "";
+    if (c && overlaps()) {
+      const barHeight = barSlot.getBoundingClientRect().height;
+      const bottom = Math.max(CORNER_EDGE_PX, Math.round(window.innerHeight - c.top + gap));
+      lift = `${bottom}px`;
+      maxPop = `${Math.max(200, Math.min(460, Math.round(window.innerHeight - bottom - barHeight - 56)))}px`;
+    }
+    if (host.style.bottom !== lift) host.style.bottom = lift;
+    if (maxPop) {
+      host.style.setProperty("--t3t-max-pop-h", maxPop);
+    } else {
+      host.style.removeProperty("--t3t-max-pop-h");
+    }
+  };
+
   const syncSubagentDisclosureDom = (): void => {
     shadow.querySelectorAll<HTMLElement>('.sub-dock-card[data-dock-mode="done-only"]').forEach((card) => {
       card.setAttribute("data-expanded", String(completedOpen));
@@ -2075,6 +2146,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       if (!barSlot.querySelector(".restore-chip")) {
         barSlot.innerHTML = renderHiddenChipHtml();
       }
+      syncCornerFit(visibleComposer.rect);
       return;
     }
 
@@ -2227,6 +2299,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
 
     lastAnimatedThreadId = activeThreadId;
     renderSideDockOnly(vm);
+    syncCornerFit(visibleComposer.rect);
     syncComposerClearance();
   };
 
@@ -2363,10 +2436,13 @@ export function mountOverlay(bridge: ContextHudBridge): void {
       return;
     }
     if (settings.hidden || !isComposerCorner(settings.corner)) {
-      const visible = findVisibleComposer() !== null;
+      const found = findVisibleComposer();
+      const visible = found !== null;
       if (visible !== composerVisibleInCorner) {
         composerVisibleInCorner = visible;
         renderAll();
+      } else {
+        syncCornerFit(found?.rect ?? null);
       }
       return;
     }
@@ -2413,6 +2489,7 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     typeof ResizeObserver !== "undefined"
       ? new ResizeObserver(() => {
           syncComposerClearance();
+          syncCornerFit();
         })
       : null;
   barResizeObserver?.observe(barSlot);

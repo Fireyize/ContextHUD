@@ -555,6 +555,19 @@ button, a {
   transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
 }
 
+.cache-label-short { display: none; }
+
+/* Corner pill shrink steps when it would collide with the composer (see syncCornerFit). */
+:host([data-squeeze="1"]) .corner-pill .cache-label-full { display: none; }
+:host([data-squeeze="1"]) .corner-pill .cache-label-short { display: inline; }
+:host([data-squeeze="2"]) .corner-pill .cache-label-full,
+:host([data-squeeze="2"]) .corner-pill .cache-label-short,
+:host([data-squeeze="2"]) .corner-pill .cache-pill-sep,
+:host([data-squeeze="3"]) .corner-pill .cache-label-full,
+:host([data-squeeze="3"]) .corner-pill .cache-label-short,
+:host([data-squeeze="3"]) .corner-pill .cache-pill-sep,
+:host([data-squeeze="3"]) .corner-pill [data-lead-tokens] { display: none; }
+
 .corner-pill:hover {
   border-color: color-mix(in srgb, var(--foreground, #fff) 22%, transparent);
   background: var(--card, #18181b);

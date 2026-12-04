@@ -1261,6 +1261,84 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     expect(host.style.display).toBe("none");
   });
 
+  it("shrinks the bottom corner pill step by step when it collides with the composer, and lifts only as a last resort", async () => {
+    const env = setupFakeBrowserEnv();
+    cleanups.push(env.cleanup);
+
+    const rafQueue: FrameRequestCallback[] = [];
+    env.fakeWindow["requestAnimationFrame"] = (cb: FrameRequestCallback) => rafQueue.push(cb);
+    const flushRaf = (): void => {
+      for (const cb of rafQueue.splice(0)) cb(performance.now());
+    };
+    const windowListeners = new Map<string, Array<() => void>>();
+    env.fakeWindow["addEventListener"] = (type: string, cb: () => void) => {
+      const list = windowListeners.get(type) ?? [];
+      list.push(cb);
+      windowListeners.set(type, list);
+    };
+    const resize = (): void => {
+      for (const fn of windowListeners.get("resize") ?? []) fn();
+      flushRaf();
+    };
+
+    const rect = (left: number, top: number, right: number, bottom: number): DOMRect =>
+      ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+    const composer = env.body.querySelector('[data-chat-composer-main-surface="true"]')!;
+    composer.getBoundingClientRect = () => rect(100, 660, 780, 760);
+
+    const settings: OverlaySettings = { ...DEFAULT_OVERLAY_SETTINGS, corner: "bottom-right" };
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: async (id) => makeTelemetrySnapshot(id),
+      unsubscribe: async () => {},
+      getSettings: async () => settings,
+      setSettings: async () => settings,
+      onSnapshotUpdate: () => () => {},
+    };
+
+    mountOverlay(bridge);
+    await flushMicrotasks();
+    flushRaf();
+    flushRaf();
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host")!;
+    const barSlot = host.shadowRoot!.querySelector(".root")!.children[1]!;
+    expect(host.getAttribute("data-corner")).toBe("bottom-right");
+    expect(host.style.display).toBe("");
+
+    // Pill width per shrink step (0: full, 1: no "Cache" word, 2: no cache %, 3: no token count).
+    let leftBySqueeze = [600, 700, 800, 850];
+    barSlot.getBoundingClientRect = () => {
+      const left = leftBySqueeze[Number(host.getAttribute("data-squeeze") ?? "0")]!;
+      return rect(left, 756, 1266, 786);
+    };
+
+    // Composer right edge is 780 (+8 gap): the pill fits once its left edge passes 788, at step 2.
+    resize();
+    expect(host.getAttribute("data-squeeze")).toBe("2");
+    expect(host.style.bottom).toBe("");
+
+    // A wide-open corner keeps the full pill.
+    leftBySqueeze = [900, 950, 1000, 1050];
+    resize();
+    expect(host.getAttribute("data-squeeze")).toBe("0");
+    expect(host.style.bottom).toBe("");
+
+    // Even the smallest pill collides: it lifts above the composer (800 - 660 + 8 = 148px).
+    leftBySqueeze = [300, 400, 500, 600];
+    resize();
+    expect(host.getAttribute("data-squeeze")).toBe("3");
+    expect(host.style.bottom).toBe("148px");
+
+    // Room again: back in the corner with the full pill.
+    leftBySqueeze = [900, 950, 1000, 1050];
+    resize();
+    expect(host.getAttribute("data-squeeze")).toBe("0");
+    expect(host.style.bottom).toBe("");
+  });
+
   it("renders remote/linked thread telemetry from passive WebSocket frames when local SQLite returns null", async () => {
     const env = setupFakeBrowserEnv("#/linked/env-local/env-pi/thread-remote");
     cleanups.push(env.cleanup);
