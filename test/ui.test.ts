@@ -1339,6 +1339,73 @@ describe("Overlay hot-reload boot preservation & GitHub CTA", () => {
     expect(host.style.bottom).toBe("");
   });
 
+  it("keeps the composer bar above the composer after a thread switch (corner fit never resets its offset)", async () => {
+    const env = setupFakeBrowserEnv("#/env-local/thread-1");
+    cleanups.push(env.cleanup);
+
+    const g = globalThis as Record<string, unknown>;
+    const roCallbacks: Array<() => void> = [];
+    class FakeResizeObserver {
+      constructor(cb: () => void) {
+        roCallbacks.push(cb);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    g["ResizeObserver"] = FakeResizeObserver;
+
+    const rafQueue: FrameRequestCallback[] = [];
+    env.fakeWindow["requestAnimationFrame"] = (cb: FrameRequestCallback) => rafQueue.push(cb);
+    const flushRaf = (): void => {
+      for (const cb of rafQueue.splice(0)) cb(performance.now());
+    };
+    const windowListeners = new Map<string, Array<() => void>>();
+    env.fakeWindow["addEventListener"] = (type: string, cb: () => void) => {
+      const list = windowListeners.get(type) ?? [];
+      list.push(cb);
+      windowListeners.set(type, list);
+    };
+
+    const composer = env.body.querySelector('[data-chat-composer-main-surface="true"]')!;
+    composer.getBoundingClientRect = () =>
+      ({ left: 100, top: 660, right: 780, bottom: 760, width: 680, height: 100, x: 100, y: 660, toJSON: () => ({}) }) as DOMRect;
+
+    const settings: OverlaySettings = { ...DEFAULT_OVERLAY_SETTINGS, corner: "composer-bar" };
+    const bridge: ContextHudBridge = {
+      version: CONTEXTHUD_VERSION,
+      getSnapshot: async () => null,
+      listRecent: async () => [],
+      subscribe: async (id) => makeTelemetrySnapshot(id),
+      unsubscribe: async () => {},
+      getSettings: async () => settings,
+      setSettings: async () => settings,
+      onSnapshotUpdate: () => () => {},
+    };
+
+    mountOverlay(bridge);
+    await flushMicrotasks();
+    flushRaf();
+    flushRaf();
+
+    const host = env.body.children.find((c) => c.id === "contexthud-overlay-host")!;
+    expect(host.style.display).toBe("");
+    expect(host.style.bottom).toBe("148px");
+
+    // Switch threads; the bar's resize observer fires while the bar is momentarily unanchored.
+    (env.fakeWindow["location"] as { hash: string }).hash = "#/env-local/thread-2";
+    for (const fn of windowListeners.get("hashchange") ?? []) fn();
+    for (const cb of roCallbacks) cb();
+    await flushMicrotasks();
+    flushRaf();
+    flushRaf();
+    for (const cb of roCallbacks) cb();
+    flushRaf();
+
+    expect(host.style.display).toBe("");
+    expect(host.style.bottom).toBe("148px");
+  });
+
   it("renders remote/linked thread telemetry from passive WebSocket frames when local SQLite returns null", async () => {
     const env = setupFakeBrowserEnv("#/linked/env-local/env-pi/thread-remote");
     cleanups.push(env.cleanup);

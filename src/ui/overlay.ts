@@ -1987,14 +1987,17 @@ export function mountOverlay(bridge: ContextHudBridge): void {
   };
 
   const syncCornerFit = (composerRect?: DOMRect | null): void => {
-    if (composerAnchored) {
+    const corner = host.getAttribute("data-corner");
+    const bottomCorner = corner === "bottom-right" || corner === "bottom-left";
+    // Only a bottom corner pill owns its bottom offset here. The composer bar's offset belongs to
+    // applyAnchorPosition: clearing it (e.g. while a thread switch briefly unanchors the bar) would
+    // drop the bar onto the composer, and the unchanged anchor key would never put it back.
+    if (composerAnchored || !bottomCorner) {
       setCornerSqueeze(0);
       return;
     }
-    const corner = host.getAttribute("data-corner");
-    const bottomCorner = corner === "bottom-right" || corner === "bottom-left";
     const c =
-      bottomCorner && host.style.display !== "none" && barSlot.childElementCount > 0
+      host.style.display !== "none" && barSlot.childElementCount > 0
         ? composerRect === undefined
           ? findVisibleComposer()?.rect ?? null
           : composerRect
@@ -2963,6 +2966,8 @@ export function mountOverlay(bridge: ContextHudBridge): void {
     displayedPct = null;
     displayedUsed = null;
     composerAnchored = false;
+    // Force the next anchor pass to rewrite the bar position instead of trusting the old one.
+    lastAnchorKey = "";
     composerVisibleInCorner = false;
     cancelBarAnim();
     cancelRouteSettle();
