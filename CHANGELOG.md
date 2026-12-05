@@ -2,6 +2,10 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.8] - 2026-12-05
+
+- Fix the HUD bar sometimes dropping onto the chat box after switching threads, where it covered the send button and controls. The bar now always returns to its spot just above the chat box.
+
 ## [0.2.7] - 2026-12-04
 
 - In the bottom corner positions, the pill no longer covers the chat box or its send button when the chat pane is narrow. It sheds detail one step at a time until it fits: first the word "Cache", then the cache percentage (leaving the flame and time left), then the token count. Only if the smallest pill still collides does it move up to sit just above the chat box.
