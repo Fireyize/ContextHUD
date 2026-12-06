@@ -2,6 +2,10 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.9] - 2026-12-06
+
+- Every release file now comes with a signed build provenance attestation from GitHub. Check that a file was built from the tagged source with `gh attestation verify <file> --repo Fireyize/ContextHUD`.
+
 ## [0.2.8] - 2026-12-05
 
 - Fix the HUD bar sometimes dropping onto the chat box after switching threads, where it covered the send button and controls. The bar now always returns to its spot just above the chat box.
