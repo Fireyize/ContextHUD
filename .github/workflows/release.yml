@@ -7,6 +7,9 @@ on:
 
 permissions:
   contents: write
+  # Signed build provenance: lets anyone check that a release file was built here from the tagged commit.
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -41,6 +44,17 @@ jobs:
 
       - name: Build and pack release assets
         run: pnpm build && pnpm release:pack
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/release/manifest.json
+            dist/release/SHA256SUMS.txt
+            dist/release/contexthud.mjs
+            dist/release/main.cjs
+            dist/release/preload.cjs
+            dist/release/ui.js
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
