@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Allow overlay pane windows to listen for tracking events and read pane state.",
+  "windows": ["overlay-*"],
+  "permissions": ["core:default"]
+}
