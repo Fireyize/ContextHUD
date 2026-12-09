@@ -175,15 +175,15 @@ jobs:
 
   build-macos:
     needs: verify
-    runs-on: macos-15
+    runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: aarch64-apple-darwin
-            run_tests: true
-          - target: x86_64-apple-darwin
             run_tests: false
+          - target: x86_64-apple-darwin
+            run_tests: true
     steps:
       - name: Checkout
         uses: actions/checkout@v4
