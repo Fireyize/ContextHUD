@@ -7,21 +7,23 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{
-    CloseHandle, HWND, LPARAM, POINT, RECT, RPC_E_CHANGED_MODE, S_FALSE, S_OK, TRUE, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, POINT, RECT,
+    RPC_E_CHANGED_MODE, S_FALSE, S_OK, TRUE, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmGetWindowAttribute,
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    CreateMutexW, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex,
+    WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
@@ -31,35 +33,96 @@ use windows::Win32::UI::Accessibility::{
     UIA_EditControlTypeId, UIA_NamePropertyId, UnhookWinEvent,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_FOCUS,
     EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_REORDER,
     EVENT_OBJECT_SHOW, EVENT_OBJECT_VALUECHANGE, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
     EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
-    EnumChildWindows, EnumWindows, GW_HWNDPREV, GWL_EXSTYLE, GWLP_HWNDPARENT, GetClassNameW,
+    EnumChildWindows, EnumWindows, GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, MSG,
-    MsgWaitForMultipleObjects, OBJID_WINDOW, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-    SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageTimeoutW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_GETOBJECT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
+    IsWindow, IsWindowVisible, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_REMOVE,
+    PeekMessageW, PostThreadMessageW, QS_ALLINPUT, SMTO_ABORTIFHUNG, SW_HIDE, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_GETOBJECT, WM_QUIT, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
-use crate::model::ScreenRect;
+use crate::model::{PointerAndEscapeState, ScreenRect};
 use crate::parse::{is_composer_class, is_t3_process};
 
 const CHROMIUM_WINDOW_CLASS: &str = "Chrome_WidgetWin_1";
 const OBJID_CLIENT_LPARAM: isize = -4;
 const WAKE_TIMEOUT_MS: u32 = 500;
 const BASE_DPI: f64 = 96.0;
+const SINGLE_INSTANCE_WAIT_MS: u32 = 1_200;
 
 pub const EVENT_FLAG_WINDOW_MOVE: u32 = 1 << 0;
 pub const EVENT_FLAG_ZORDER: u32 = 1 << 1;
 pub const EVENT_FLAG_UIA: u32 = 1 << 2;
 
 static PENDING_EVENTS: AtomicU32 = AtomicU32::new(0);
+static TRACKER_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+
+/// Kernel-backed single-instance mutex guard held for the lifetime of the desktop process.
+pub struct SingleInstanceGuard {
+    raw_handle: usize,
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if self.raw_handle != 0 {
+            let handle = HANDLE(self.raw_handle as *mut c_void);
+            // SAFETY: Releases and closes the named mutex acquired by this process.
+            unsafe {
+                let _ = ReleaseMutex(handle);
+                let _ = CloseHandle(handle);
+            }
+            self.raw_handle = 0;
+        }
+    }
+}
+
+/// Acquires a per-session Windows named mutex so two `ContextHUD` instances never collide
+/// on `WebView2` user-data locks or system tray registration.
+///
+/// If a previous instance is mid-shutdown, waits briefly for it to finish releasing the mutex
+/// so rapid quit-and-relaunch restarts seamlessly.
+pub fn acquire_single_instance(name: &str) -> Option<SingleInstanceGuard> {
+    let mut wide: Vec<u16> = name.encode_utf16().collect();
+    wide.push(0);
+    // SAFETY: Standard Win32 named mutex acquisition with a valid NUL-terminated UTF-16 name.
+    unsafe {
+        let handle = CreateMutexW(None, true, PCWSTR(wide.as_ptr())).ok()?;
+        let already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        if already_exists {
+            let wait = WaitForSingleObject(handle, SINGLE_INSTANCE_WAIT_MS);
+            if wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED {
+                let _ = CloseHandle(handle);
+                return None;
+            }
+        }
+        Some(SingleInstanceGuard {
+            raw_handle: handle.0 as usize,
+        })
+    }
+}
+
+/// Wakes the tracker thread out of `MsgWaitForMultipleObjects` so shutdown completes immediately.
+pub fn wake_tracker_thread() {
+    let tid = TRACKER_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        // SAFETY: Posts WM_QUIT to our own tracker thread's message queue to break its wait.
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct RawWindow {
@@ -235,8 +298,9 @@ pub struct WinEventWatcher {
 
 impl WinEventWatcher {
     pub fn new() -> Self {
-        // SAFETY: Out-of-context WinEvent hook delivers callbacks on this thread's message queue.
+        // SAFETY: Records this thread ID for clean shutdown wakeups and installs out-of-context WinEvent hooks.
         let global_hook = unsafe {
+            TRACKER_THREAD_ID.store(GetCurrentThreadId(), Ordering::Release);
             SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_MINIMIZEEND,
@@ -298,6 +362,7 @@ impl WinEventWatcher {
 
 impl Drop for WinEventWatcher {
     fn drop(&mut self) {
+        TRACKER_THREAD_ID.store(0, Ordering::Release);
         // SAFETY: Unhooks valid WinEvent hooks created on this thread.
         unsafe {
             if !self.process_hook.is_invalid() {
@@ -550,52 +615,203 @@ pub fn set_overlay_focusable(overlay_hwnd_id: u64, focusable: bool) {
     }
 }
 
-/// Positions an overlay window in physical screen coordinates and z-orders it directly above
-/// `target_hwnd_id` without activating or floating over unrelated apps.
+/// Returns the currently focused top-level OS window handle (or 0 if none).
+pub fn foreground_window_id() -> u64 {
+    // SAFETY: Standard Win32 query returning the foreground HWND.
+    let hwnd = unsafe { GetForegroundWindow() };
+    hwnd_to_u64(hwnd)
+}
+
+/// Returns the current cursor position in physical screen coordinates.
+pub fn cursor_screen_pos() -> Option<(i32, i32)> {
+    let mut pt = POINT::default();
+    // SAFETY: Standard Win32 cursor query.
+    unsafe { GetCursorPos(&raw mut pt).ok()? };
+    Some((pt.x, pt.y))
+}
+
+/// Returns the usable monitor work area (excluding the taskbar) and effective DPI scale
+/// for the monitor nearest to `(x, y)`.
+pub fn monitor_work_area_and_dpi(x: i32, y: i32) -> (ScreenRect, f64) {
+    // SAFETY: Standard Win32 monitor work-area and HiDPI queries.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..MONITORINFO::default()
+        };
+        let work_area = if GetMonitorInfoW(monitor, &raw mut info).as_bool() {
+            rect_from_win32(info.rcWork)
+        } else {
+            ScreenRect::default()
+        };
+        let dpi = monitor_dpi_scale_for_point(x, y, 0);
+        (work_area, dpi)
+    }
+}
+
+/// Reads instantaneous mouse button / Escape press state and cursor position while a
+/// non-activating popover is open, enabling outside-click and Escape dismissal without
+/// installing any global low-level hook.
+pub fn read_pointer_and_escape_state() -> PointerAndEscapeState {
+    // SAFETY: Standard Win32 key/mouse state and cursor queries.
+    unsafe {
+        let l_down = GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0;
+        let r_down = GetAsyncKeyState(i32::from(VK_RBUTTON.0)) < 0;
+        let m_down = GetAsyncKeyState(i32::from(VK_MBUTTON.0)) < 0;
+        let esc_down = GetAsyncKeyState(i32::from(VK_ESCAPE.0)) < 0;
+        PointerAndEscapeState {
+            any_mouse_down: l_down || r_down || m_down,
+            escape_down: esc_down,
+            cursor: cursor_screen_pos(),
+        }
+    }
+}
+
+/// Configures the custom dark tray popup window as a focusable, skip-taskbar, borderless tool window.
+pub fn configure_tray_popup_window(popup_hwnd_id: u64) {
+    let hwnd = u64_to_hwnd(popup_hwnd_id);
+    // SAFETY: Updates extended styles and DWM corner preference on our own tray popup HWND.
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return;
+        }
+        let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let add = WS_EX_TOOLWINDOW.0 as isize;
+        let remove = (WS_EX_APPWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0 as isize;
+        let next = (current | add) & !remove;
+        if next != current {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+        let pref = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const pref).cast(),
+            size_of::<u32>() as u32,
+        );
+    }
+}
+
+/// Positions, raises above the taskbar, shows, and activates the custom tray popup window
+/// so clicking anywhere outside it immediately triggers focus loss and hides it.
+pub fn show_tray_popup_window(popup_hwnd_id: u64, rect: ScreenRect) {
+    let hwnd = u64_to_hwnd(popup_hwnd_id);
+    // SAFETY: Shows and activates our own tray popup HWND above the taskbar.
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return;
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            rect.x,
+            rect.y,
+            rect.width.max(1),
+            rect.height.max(1),
+            SWP_SHOWWINDOW,
+        );
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Positions an overlay window in physical screen coordinates and z-orders it relative to
+/// `target_hwnd_id` without ever using cross-process `GWLP_HWNDPARENT` (which would attach
+/// `ContextHUD`'s UI thread input queue to T3 Code and can wedge tray event handling).
+///
+/// When `promote_topmost` is `true` (T3 Code or our popover is foreground), the overlay sits
+/// in the topmost band so clicking inside T3 Code never covers it; when `false` (another app,
+/// taskbar, or our tray popup is foreground), it is immediately demoted to non-topmost directly
+/// above `target_hwnd_id` so it never floats over unrelated windows.
 pub fn sync_overlay_window(
     overlay_hwnd_id: u64,
     target_hwnd_id: u64,
     rect: ScreenRect,
     all_overlay_hwnds: &[u64],
+    promote_topmost: bool,
+    raise_above_siblings: bool,
 ) {
     let overlay = u64_to_hwnd(overlay_hwnd_id);
     let target = u64_to_hwnd(target_hwnd_id);
-    // SAFETY: Positions and z-orders our own non-activating overlay relative to target.
+    // SAFETY: Positions and z-orders our own non-activating overlay without cross-process ownership.
     unsafe {
         if !IsWindow(Some(overlay)).as_bool() || !IsWindow(Some(target)).as_bool() {
             return;
         }
-        let current_owner = GetWindowLongPtrW(overlay, GWLP_HWNDPARENT);
-        let desired_owner = target.0 as isize;
-        if current_owner != desired_owner {
-            let _ = SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, desired_owner);
-        }
 
-        let insert_after = find_insert_after_above(target, all_overlay_hwnds);
-        let _ = SetWindowPos(
-            overlay,
-            Some(insert_after),
-            rect.x,
-            rect.y,
-            rect.width.max(1),
-            rect.height.max(1),
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        let ex_style = GetWindowLongPtrW(overlay, GWL_EXSTYLE);
+        let is_topmost = (ex_style & (WS_EX_TOPMOST.0 as isize)) != 0;
+
+        if promote_topmost {
+            if !is_topmost || raise_above_siblings {
+                let _ = SetWindowPos(
+                    overlay,
+                    Some(HWND_TOPMOST),
+                    rect.x,
+                    rect.y,
+                    rect.width.max(1),
+                    rect.height.max(1),
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            } else {
+                let _ = SetWindowPos(
+                    overlay,
+                    None,
+                    rect.x,
+                    rect.y,
+                    rect.width.max(1),
+                    rect.height.max(1),
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
+            }
+        } else {
+            if is_topmost {
+                let _ = SetWindowPos(
+                    overlay,
+                    Some(HWND_NOTOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+            let insert_after = find_insert_after_above(target, all_overlay_hwnds);
+            let _ = SetWindowPos(
+                overlay,
+                Some(insert_after),
+                rect.x,
+                rect.y,
+                rect.width.max(1),
+                rect.height.max(1),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
     }
 }
 
-/// Detaches any cross-process owner and hides the overlay window.
+/// Drops any topmost flag and hides the overlay window.
 pub fn hide_overlay_window(overlay_hwnd_id: u64) {
     let overlay = u64_to_hwnd(overlay_hwnd_id);
-    // SAFETY: Clears owner and hides our own overlay HWND.
+    // SAFETY: Demotes (if topmost) and hides our own overlay HWND.
     unsafe {
         if !IsWindow(Some(overlay)).as_bool() {
             return;
         }
-        if GetWindowLongPtrW(overlay, GWLP_HWNDPARENT) != 0 {
-            let _ = SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, 0);
+        let ex_style = GetWindowLongPtrW(overlay, GWL_EXSTYLE);
+        if (ex_style & (WS_EX_TOPMOST.0 as isize)) != 0 {
+            let _ = SetWindowPos(
+                overlay,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+            );
+        } else {
+            let _ = ShowWindow(overlay, SW_HIDE);
         }
-        let _ = ShowWindow(overlay, SW_HIDE);
     }
 }
 

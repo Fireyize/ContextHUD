@@ -1,88 +1,107 @@
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
+use contexthud_tracker::{
+    configure_tray_popup_window, cursor_screen_pos, geometry::tray_popup_rect, hide_overlay_window,
+    monitor_work_area_and_dpi, show_tray_popup_window,
+};
 use tauri::{
-    AppHandle, Manager, Wry,
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
     image::Image,
-    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
-    tray::{TrayIcon, TrayIconBuilder},
+    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_autostart::ManagerExt;
 
-use crate::contract::{CONTEXTHUD_VERSION, UpdateStatus};
+use crate::contract::{CONTEXTHUD_VERSION, EVENT_TRAY_STATE, TrayMenuState, UpdateStatus};
 use crate::overlay::{self, OverlayState};
-use crate::updater::{self, UpdateStore};
+use crate::updater::UpdateStore;
 
 const TRAY_ID: &str = "contexthud-tray";
-const MENU_STATUS_ID: &str = "status";
-const MENU_PAUSE_ID: &str = "toggle-pause";
-const MENU_AUTOSTART_ID: &str = "toggle-autostart";
-const MENU_UPDATE_ID: &str = "check-updates";
-const MENU_QUIT_ID: &str = "quit";
+pub const TRAY_MENU_LABEL: &str = "tray-menu";
+
+const DEFAULT_POPUP_WIDTH: f64 = 256.0;
+const DEFAULT_POPUP_HEIGHT: f64 = 248.0;
+const MIN_POPUP_WIDTH: f64 = 220.0;
+const MAX_POPUP_WIDTH: f64 = 320.0;
+const MIN_POPUP_HEIGHT: f64 = 160.0;
+const MAX_POPUP_HEIGHT: f64 = 420.0;
+const POPUP_MARGIN_LOGICAL: f64 = 8.0;
+const BLUR_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(250);
 
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray.png");
+const TRAY_PAUSED_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-paused.png");
 const TRAY_UPDATE_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-update.png");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayIconVariant {
+    Normal,
+    Paused,
+    Update,
+}
+
+impl TrayIconVariant {
+    const fn select(paused: bool, has_update: bool) -> Self {
+        if paused {
+            Self::Paused
+        } else if has_update {
+            Self::Update
+        } else {
+            Self::Normal
+        }
+    }
+
+    const fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Normal => TRAY_ICON_BYTES,
+            Self::Paused => TRAY_PAUSED_ICON_BYTES,
+            Self::Update => TRAY_UPDATE_ICON_BYTES,
+        }
+    }
+}
 
 struct TrayHandles {
     tray: TrayIcon<Wry>,
-    status_item: MenuItem<Wry>,
-    pause_item: MenuItem<Wry>,
-    autostart_item: CheckMenuItem<Wry>,
-    update_item: MenuItem<Wry>,
-    showing_update_badge: bool,
+    icon_variant: TrayIconVariant,
+    popup_hwnd: u64,
+    popup_visible: bool,
+    popup_width: f64,
+    popup_height: f64,
+    last_anchor: Option<(i32, i32)>,
+    last_blur_hide: Option<Instant>,
 }
 
-/// Managed tray state allowing dynamic updates to icon, tooltip, and menu labels.
+/// Managed tray state holding the `TrayIcon` handle and custom dark popup window metadata.
 #[derive(Default)]
 pub struct TrayState {
     handles: Mutex<Option<TrayHandles>>,
 }
 
-/// Initializes the system tray icon and menu without opening any first-run modal.
+/// Initializes the system tray icon and prewarms the custom dark tray popup window
+/// without opening any first-run modal.
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
-    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
-
-    let status_item = MenuItem::with_id(
-        app,
-        MENU_STATUS_ID,
-        "ContextHUD · Sleeping",
-        false,
-        None::<&str>,
-    )?;
-    let sep_top = PredefinedMenuItem::separator(app)?;
-    let pause_item = MenuItem::with_id(app, MENU_PAUSE_ID, "Pause Overlay", true, None::<&str>)?;
-    let autostart_item = CheckMenuItem::with_id(
-        app,
-        MENU_AUTOSTART_ID,
-        "Launch at Startup",
-        true,
-        autostart_enabled,
-        None::<&str>,
-    )?;
-    let update_item =
-        MenuItem::with_id(app, MENU_UPDATE_ID, "Check for Updates", true, None::<&str>)?;
-    let sep_bottom = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "Quit ContextHUD", true, None::<&str>)?;
-
-    let menu = Menu::with_items(
-        app,
-        &[
-            &status_item,
-            &sep_top,
-            &pause_item,
-            &autostart_item,
-            &update_item,
-            &sep_bottom,
-            &quit_item,
-        ],
-    )?;
+    let popup_hwnd = spawn_tray_popup_window(app)?;
 
     let normal_icon = Image::from_bytes(TRAY_ICON_BYTES)?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(normal_icon)
-        .menu(&menu)
         .tooltip("ContextHUD")
-        .on_menu_event(|app_handle, event| {
-            handle_menu_event(app_handle, event.id().as_ref());
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray_icon, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left | MouseButton::Right,
+                button_state: MouseButtonState::Up,
+                position,
+                ..
+            } = event
+            {
+                let app_handle = tray_icon.app_handle().clone();
+                let app_inner = app_handle.clone();
+                #[allow(clippy::cast_possible_truncation)]
+                let click_pos = (position.x.round() as i32, position.y.round() as i32);
+                let _ = app_handle.run_on_main_thread(move || {
+                    toggle_popup(&app_inner, click_pos);
+                });
+            }
         })
         .build(app)?;
 
@@ -93,11 +112,13 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *guard = Some(TrayHandles {
         tray,
-        status_item,
-        pause_item,
-        autostart_item,
-        update_item,
-        showing_update_badge: false,
+        icon_variant: TrayIconVariant::Normal,
+        popup_hwnd,
+        popup_visible: false,
+        popup_width: DEFAULT_POPUP_WIDTH,
+        popup_height: DEFAULT_POPUP_HEIGHT,
+        last_anchor: None,
+        last_blur_hide: None,
     });
     drop(guard);
 
@@ -105,22 +126,70 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Synchronizes tray icon, tooltip, and menu labels with current overlay & updater state.
-pub fn refresh(app: &AppHandle) {
+/// Builds the current [`TrayMenuState`] snapshot for the custom tray popup UI.
+#[must_use]
+pub fn current_state(app: &AppHandle) -> TrayMenuState {
     let overlay_state = app.state::<OverlayState>();
     let update_status = app.state::<UpdateStore>().get();
-    let attached = overlay_state.is_attached();
-    let paused = overlay_state.is_paused();
-    let has_update = update_status.has_pending_update();
+    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+    TrayMenuState {
+        attached: overlay_state.is_attached(),
+        paused: overlay_state.is_paused(),
+        autostart_enabled,
+        version: CONTEXTHUD_VERSION.to_string(),
+        update_status,
+    }
+}
 
-    let status_text = format_status_label(attached, paused, &update_status);
-    let tooltip_text = format_tooltip(attached, paused, has_update);
-    let pause_text = if paused {
-        "Resume Overlay"
+/// Synchronizes tray icon variant (normal / grey paused / update badge), tooltip,
+/// and live state broadcast to the custom tray popup window.
+pub fn refresh(app: &AppHandle) {
+    let state = current_state(app);
+    let desired_variant =
+        TrayIconVariant::select(state.paused, state.update_status.has_pending_update());
+    let tooltip_text = format_tooltip(state.attached, state.paused, &state.update_status);
+
+    let tray_state = app.state::<TrayState>();
+    let mut guard = tray_state
+        .handles
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(handles) = guard.as_mut() {
+        let _ = handles.tray.set_tooltip(Some(tooltip_text));
+        if handles.icon_variant != desired_variant
+            && let Ok(icon) = Image::from_bytes(desired_variant.bytes())
+        {
+            let _ = handles.tray.set_icon(Some(icon));
+            handles.icon_variant = desired_variant;
+        }
+    }
+    drop(guard);
+
+    if app.get_webview_window(TRAY_MENU_LABEL).is_some() {
+        let _ = app.emit_to(TRAY_MENU_LABEL, EVENT_TRAY_STATE, &state);
+    }
+}
+
+/// Toggles launch-at-startup in place without closing the tray popup window.
+pub fn toggle_autostart(app: &AppHandle) -> TrayMenuState {
+    let launcher = app.autolaunch();
+    let currently_enabled = launcher.is_enabled().unwrap_or(false);
+    let _ = if currently_enabled {
+        launcher.disable()
     } else {
-        "Pause Overlay"
+        launcher.enable()
     };
-    let update_text = format_update_menu_label(&update_status);
+    refresh(app);
+    current_state(app)
+}
+
+/// Updates the measured logical dimensions of the custom tray popup and re-clamps it if visible.
+pub fn set_popup_size(app: &AppHandle, logical_width: f64, logical_height: f64) {
+    if !logical_width.is_finite() || !logical_height.is_finite() {
+        return;
+    }
+    let width = logical_width.clamp(MIN_POPUP_WIDTH, MAX_POPUP_WIDTH);
+    let height = logical_height.clamp(MIN_POPUP_HEIGHT, MAX_POPUP_HEIGHT);
 
     let tray_state = app.state::<TrayState>();
     let mut guard = tray_state
@@ -130,81 +199,192 @@ pub fn refresh(app: &AppHandle) {
     let Some(handles) = guard.as_mut() else {
         return;
     };
+    let changed =
+        (handles.popup_width - width).abs() >= 0.5 || (handles.popup_height - height).abs() >= 0.5;
+    handles.popup_width = width;
+    handles.popup_height = height;
 
-    let _ = handles.status_item.set_text(status_text);
-    let _ = handles.pause_item.set_text(pause_text);
-    let _ = handles.update_item.set_text(update_text);
-    let _ = handles.tray.set_tooltip(Some(tooltip_text));
-
-    if handles.showing_update_badge != has_update {
-        let bytes = if has_update {
-            TRAY_UPDATE_ICON_BYTES
-        } else {
-            TRAY_ICON_BYTES
-        };
-        if let Ok(icon) = Image::from_bytes(bytes) {
-            let _ = handles.tray.set_icon(Some(icon));
-            handles.showing_update_badge = has_update;
+    if changed && handles.popup_visible {
+        let anchor = handles
+            .last_anchor
+            .or_else(cursor_screen_pos)
+            .unwrap_or((0, 0));
+        let (work_area, dpi) = monitor_work_area_and_dpi(anchor.0, anchor.1);
+        let rect = tray_popup_rect(
+            anchor.0,
+            anchor.1,
+            work_area,
+            dpi,
+            handles.popup_width,
+            handles.popup_height,
+            POPUP_MARGIN_LOGICAL,
+        );
+        if handles.popup_hwnd != 0 {
+            show_tray_popup_window(handles.popup_hwnd, rect);
         }
     }
 }
 
-fn handle_menu_event(app: &AppHandle, id: &str) {
-    match id {
-        MENU_PAUSE_ID => {
-            let next_paused = !app.state::<OverlayState>().is_paused();
-            overlay::set_paused(app, next_paused);
-            refresh(app);
-        }
-        MENU_AUTOSTART_ID => {
-            let launcher = app.autolaunch();
-            let currently_enabled = launcher.is_enabled().unwrap_or(false);
-            let result = if currently_enabled {
-                launcher.disable()
-            } else {
-                launcher.enable()
-            };
-            let next_checked = if result.is_ok() {
-                !currently_enabled
-            } else {
-                launcher.is_enabled().unwrap_or(currently_enabled)
-            };
-            if let Ok(guard) = app.state::<TrayState>().handles.lock()
-                && let Some(handles) = guard.as_ref()
-            {
-                let _ = handles.autostart_item.set_checked(next_checked);
-            }
-        }
-        MENU_UPDATE_ID => {
-            let _ = updater::check_for_updates(app);
-        }
-        MENU_QUIT_ID => {
-            app.exit(0);
-        }
-        _ => {}
+/// Hides the custom tray popup window.
+pub fn hide_popup(app: &AppHandle, from_blur: bool) {
+    let tray_state = app.state::<TrayState>();
+    let mut guard = tray_state
+        .handles
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(handles) = guard.as_mut() else {
+        return;
+    };
+    if !handles.popup_visible {
+        return;
+    }
+    handles.popup_visible = false;
+    if from_blur {
+        handles.last_blur_hide = Some(Instant::now());
+    }
+    let hwnd = handles.popup_hwnd;
+    drop(guard);
+
+    if hwnd != 0 {
+        hide_overlay_window(hwnd);
+    } else if let Some(webview) = app.get_webview_window(TRAY_MENU_LABEL) {
+        let _ = webview.hide();
     }
 }
 
-fn format_status_label(attached: bool, paused: bool, update: &UpdateStatus) -> String {
-    if update.has_pending_update()
-        && let Some(ver) = update.latest_version.as_deref()
+/// Explicitly hides and destroys the tray popup window and drops the `TrayIcon` handle
+/// so Windows removes the notification icon immediately with no ghost icon on quit/restart.
+pub fn teardown(app: &AppHandle) {
+    let tray_state = app.state::<TrayState>();
+    let taken = tray_state
+        .handles
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(handles) = taken {
+        if handles.popup_hwnd != 0 {
+            hide_overlay_window(handles.popup_hwnd);
+        }
+        drop(handles.tray);
+    }
+    if let Some(webview) = app.get_webview_window(TRAY_MENU_LABEL) {
+        let _ = webview.hide();
+        let _ = webview.close();
+    }
+}
+
+fn toggle_popup(app: &AppHandle, click_pos: (i32, i32)) {
+    // Close any open HUD popover so only one popup surface is active at a time.
+    overlay::close_popover(app);
+
+    let state = current_state(app);
+    let tray_state = app.state::<TrayState>();
+    let mut guard = tray_state
+        .handles
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(handles) = guard.as_mut() else {
+        return;
+    };
+
+    if handles.popup_visible {
+        handles.popup_visible = false;
+        let hwnd = handles.popup_hwnd;
+        drop(guard);
+        if hwnd != 0 {
+            hide_overlay_window(hwnd);
+        }
+        return;
+    }
+
+    // Ignore the tray click-up if clicking the tray icon just closed the popup via focus loss.
+    if handles
+        .last_blur_hide
+        .is_some_and(|t| t.elapsed() < BLUR_TOGGLE_DEBOUNCE)
     {
-        return format!("ContextHUD · Update v{ver} ready");
+        handles.last_blur_hide = None;
+        return;
     }
-    if paused {
-        "ContextHUD · Paused".to_string()
-    } else if attached {
-        "ContextHUD · Attached to T3 Code".to_string()
-    } else {
-        "ContextHUD · Sleeping".to_string()
+
+    let anchor = cursor_screen_pos().unwrap_or(click_pos);
+    handles.last_anchor = Some(anchor);
+    handles.popup_visible = true;
+    let hwnd = handles.popup_hwnd;
+    let width = handles.popup_width;
+    let height = handles.popup_height;
+    drop(guard);
+
+    if app.get_webview_window(TRAY_MENU_LABEL).is_some() {
+        let _ = app.emit_to(TRAY_MENU_LABEL, EVENT_TRAY_STATE, &state);
+    }
+
+    let (work_area, dpi) = monitor_work_area_and_dpi(anchor.0, anchor.1);
+    let rect = tray_popup_rect(
+        anchor.0,
+        anchor.1,
+        work_area,
+        dpi,
+        width,
+        height,
+        POPUP_MARGIN_LOGICAL,
+    );
+    if hwnd != 0 {
+        show_tray_popup_window(hwnd, rect);
+    } else if let Some(webview) = app.get_webview_window(TRAY_MENU_LABEL) {
+        let _ = webview.show();
+        let _ = webview.set_focus();
     }
 }
 
-fn format_tooltip(attached: bool, paused: bool, has_update: bool) -> &'static str {
-    if has_update {
-        "ContextHUD — Update Available"
+fn spawn_tray_popup_window(app: &AppHandle) -> tauri::Result<u64> {
+    let url = WebviewUrl::App("index.html?view=tray-menu".into());
+    let webview = WebviewWindowBuilder::new(app, TRAY_MENU_LABEL, url)
+        .title("ContextHUD Tray Menu")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .focusable(true)
+        .resizable(false)
+        .always_on_top(true)
+        .visible(false)
+        .inner_size(DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT)
+        .build()?;
+
+    let hwnd = extract_hwnd(&webview);
+    if hwnd != 0 {
+        configure_tray_popup_window(hwnd);
+    }
+
+    let app_for_blur = app.clone();
+    webview.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            hide_popup(&app_for_blur, true);
+        }
+    });
+
+    Ok(hwnd)
+}
+
+fn extract_hwnd(webview: &WebviewWindow) -> u64 {
+    #[cfg(windows)]
+    {
+        webview.hwnd().map_or(0, |hwnd| hwnd.0 as usize as u64)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = webview;
+        0
+    }
+}
+
+fn format_tooltip(attached: bool, paused: bool, update: &UpdateStatus) -> &'static str {
+    if update.phase == "checking" {
+        "ContextHUD — Checking for updates…"
     } else if paused {
         "ContextHUD — Paused"
+    } else if update.has_pending_update() {
+        "ContextHUD — Update Available"
     } else if attached {
         "ContextHUD — Attached"
     } else {
@@ -212,37 +392,54 @@ fn format_tooltip(attached: bool, paused: bool, has_update: bool) -> &'static st
     }
 }
 
-fn format_update_menu_label(update: &UpdateStatus) -> String {
-    match update.phase.as_str() {
-        "checking" => "Checking for Updates…".to_string(),
-        "up_to_date" => format!("Check for Updates (Up to date · v{CONTEXTHUD_VERSION})"),
-        "available" | "staged" => update.latest_version.as_deref().map_or_else(
-            || "Update Available".to_string(),
-            |v| format!("Update Available (v{v})"),
-        ),
-        _ => "Check for Updates".to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{format_status_label, format_tooltip, format_update_menu_label};
+    use super::{TrayIconVariant, format_tooltip};
     use crate::contract::UpdateStatus;
 
     #[test]
-    fn formats_clean_tray_labels_without_poc_text() {
-        let idle = UpdateStatus::idle();
-        assert_eq!(format_tooltip(true, false, false), "ContextHUD — Attached");
-        assert_eq!(format_tooltip(false, false, false), "ContextHUD — Sleeping");
-        assert_eq!(format_tooltip(true, true, false), "ContextHUD — Paused");
+    fn selects_grey_paused_icon_when_paused_and_restores_normal_or_update() {
         assert_eq!(
-            format_tooltip(true, false, true),
+            TrayIconVariant::select(false, false),
+            TrayIconVariant::Normal
+        );
+        assert_eq!(
+            TrayIconVariant::select(true, false),
+            TrayIconVariant::Paused
+        );
+        assert_eq!(TrayIconVariant::select(true, true), TrayIconVariant::Paused);
+        assert_eq!(
+            TrayIconVariant::select(false, true),
+            TrayIconVariant::Update
+        );
+    }
+
+    #[test]
+    fn formats_clean_tray_tooltips_including_checking_state() {
+        let idle = UpdateStatus::idle();
+        let checking = UpdateStatus {
+            phase: "checking".to_string(),
+            ..UpdateStatus::idle()
+        };
+        let available = UpdateStatus {
+            phase: "available".to_string(),
+            latest_version: Some("0.3.1".to_string()),
+            ..UpdateStatus::idle()
+        };
+        assert_eq!(format_tooltip(true, false, &idle), "ContextHUD — Attached");
+        assert_eq!(format_tooltip(false, false, &idle), "ContextHUD — Sleeping");
+        assert_eq!(format_tooltip(true, true, &idle), "ContextHUD — Paused");
+        assert_eq!(
+            format_tooltip(true, false, &checking),
+            "ContextHUD — Checking for updates…"
+        );
+        assert_eq!(
+            format_tooltip(true, false, &available),
             "ContextHUD — Update Available"
         );
         assert_eq!(
-            format_status_label(true, false, &idle),
-            "ContextHUD · Attached to T3 Code"
+            format_tooltip(true, true, &available),
+            "ContextHUD — Paused"
         );
-        assert!(!format_update_menu_label(&idle).contains("PoC"));
     }
 }

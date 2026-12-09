@@ -64,6 +64,19 @@ impl ScreenRect {
             height: self.height,
         }
     }
+
+    #[must_use]
+    pub const fn contains_point(self, px: i32, py: i32) -> bool {
+        self.is_valid() && px >= self.x && px < self.right() && py >= self.y && py < self.bottom()
+    }
+}
+
+/// Instantaneous mouse-button / Escape key state read while a non-activating popover is open.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PointerAndEscapeState {
+    pub any_mouse_down: bool,
+    pub escape_down: bool,
+    pub cursor: Option<(i32, i32)>,
 }
 
 /// A visible T3 Code composer pane detected through OS accessibility.

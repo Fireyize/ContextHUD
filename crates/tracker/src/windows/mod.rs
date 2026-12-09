@@ -12,7 +12,10 @@ use crate::model::{ScreenRect, TrackedComposer, TrackedWindow, TrackingSnapshot}
 use crate::parse::parse_thread_title;
 
 pub use ffi::{
-    configure_overlay_window, hide_overlay_window, set_overlay_focusable, sync_overlay_window,
+    SingleInstanceGuard, acquire_single_instance, configure_overlay_window,
+    configure_tray_popup_window, cursor_screen_pos, foreground_window_id, hide_overlay_window,
+    monitor_work_area_and_dpi, read_pointer_and_escape_state, set_overlay_focusable,
+    show_tray_popup_window, sync_overlay_window, wake_tracker_thread,
 };
 
 const MIN_UIA_REFRESH_INTERVAL: Duration = Duration::from_millis(60);

@@ -15,16 +15,39 @@ use std::sync::{
 };
 use std::thread;
 
-use contract::{HudSettings, HudSettingsPatch, PanePayload, UpdateStatus};
+use contexthud_tracker::{acquire_single_instance, wake_tracker_thread};
+use contract::{
+    HudSettings, HudSettingsPatch, PanePayload, PopoverStatePayload, TrayMenuState, UpdateStatus,
+};
 use overlay::OverlayState;
 use settings::SettingsStore;
-use tauri::{AppHandle, RunEvent, State};
+use tauri::{AppHandle, Manager, RunEvent, State};
 use tauri_plugin_autostart::MacosLauncher;
 use telemetry::TelemetryWake;
 use tray::TrayState;
 use updater::UpdateStore;
 
 const ALLOWED_EXTERNAL_PREFIX: &str = "https://github.com/Fireyize/ContextHUD";
+const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\ContextHUD.Desktop.SingleInstance";
+
+struct ShutdownCoordinator {
+    tracker_stop: Arc<AtomicBool>,
+    telemetry_wake: Arc<TelemetryWake>,
+    shutting_down: AtomicBool,
+}
+
+impl ShutdownCoordinator {
+    fn begin(&self, app: &AppHandle) {
+        if self.shutting_down.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.tracker_stop.store(true, Ordering::Release);
+        wake_tracker_thread();
+        self.telemetry_wake.stop();
+        tray::teardown(app);
+        overlay::shutdown(app);
+    }
+}
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
@@ -34,20 +57,67 @@ fn get_pane_state(state: State<'_, OverlayState>, pane_index: usize) -> Option<P
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
-fn set_overlay_expanded_height(app: AppHandle, pane_label: String, logical_height: f64) {
+fn set_bar_height(app: AppHandle, pane_label: String, logical_height: f64) {
     let app_inner = app.clone();
     let _ = app.run_on_main_thread(move || {
-        overlay::set_expanded_height(&app_inner, &pane_label, logical_height);
+        overlay::set_bar_height(&app_inner, &pane_label, logical_height);
     });
 }
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
-fn set_overlay_focusable(app: AppHandle, pane_label: String, focusable: bool) {
+fn open_or_toggle_popover(
+    app: AppHandle,
+    pane_index: usize,
+    mode: String,
+    trigger: Option<String>,
+    align: String,
+    click_ratio: f64,
+) {
     let app_inner = app.clone();
     let _ = app.run_on_main_thread(move || {
-        overlay::set_pane_focusable(&app_inner, &pane_label, focusable);
+        overlay::open_or_toggle_popover(
+            &app_inner,
+            pane_index,
+            &mode,
+            trigger,
+            &align,
+            click_ratio,
+        );
     });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn commit_popover_layout(app: AppHandle, open_id: u64, logical_width: f64, logical_height: f64) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        overlay::commit_popover_layout(&app_inner, open_id, logical_width, logical_height);
+    });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn close_popover(app: AppHandle) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        overlay::close_popover(&app_inner);
+    });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn set_popover_focusable(app: AppHandle, focusable: bool) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        overlay::set_popover_focusable(&app_inner, focusable);
+    });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn get_popover_state(app: AppHandle) -> PopoverStatePayload {
+    overlay::get_popover_state(&app)
 }
 
 #[tauri::command]
@@ -87,6 +157,60 @@ fn get_update_status(store: State<'_, UpdateStore>) -> UpdateStatus {
 #[allow(clippy::needless_pass_by_value)]
 fn check_for_updates(app: AppHandle) -> UpdateStatus {
     updater::check_for_updates(&app)
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn get_tray_state(app: AppHandle) -> TrayMenuState {
+    tray::current_state(&app)
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn toggle_autostart(app: AppHandle) -> TrayMenuState {
+    tray::toggle_autostart(&app)
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn toggle_pause(app: AppHandle) -> TrayMenuState {
+    let next_paused = !app.state::<OverlayState>().is_paused();
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        overlay::set_paused(&app_inner, next_paused);
+        tray::refresh(&app_inner);
+    });
+    let mut state = tray::current_state(&app);
+    state.paused = next_paused;
+    state
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn hide_tray_menu(app: AppHandle) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        tray::hide_popup(&app_inner, false);
+    });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn set_tray_menu_size(app: AppHandle, logical_width: f64, logical_height: f64) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        tray::set_popup_size(&app_inner, logical_width, logical_height);
+    });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn quit_app(app: AppHandle) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        app_inner.state::<ShutdownCoordinator>().begin(&app_inner);
+        app_inner.exit(0);
+    });
 }
 
 #[tauri::command]
@@ -200,11 +324,20 @@ fn launch_external_url(url: &str) -> Result<(), String> {
 /// Panics if Tauri fails to initialize the desktop runtime.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Prevent a second instance from colliding on WebView2 user-data locks or tray state.
+    let Some(_single_instance_guard) = acquire_single_instance(SINGLE_INSTANCE_MUTEX_NAME) else {
+        return;
+    };
+
     let stop = Arc::new(AtomicBool::new(false));
     let stop_for_tracker = Arc::clone(&stop);
     let telemetry_wake = Arc::new(TelemetryWake::new());
     let wake_for_setup = Arc::clone(&telemetry_wake);
-    let wake_for_exit = Arc::clone(&telemetry_wake);
+    let shutdown = ShutdownCoordinator {
+        tracker_stop: Arc::clone(&stop),
+        telemetry_wake: Arc::clone(&telemetry_wake),
+        shutting_down: AtomicBool::new(false),
+    };
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -216,6 +349,7 @@ pub fn run() {
         .manage(TrayState::default())
         .manage(UpdateStore::default())
         .manage(telemetry_wake)
+        .manage(shutdown)
         .setup(move |app| {
             let handle = app.handle().clone();
             overlay::prewarm(&handle)?;
@@ -244,13 +378,23 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_pane_state,
-            set_overlay_expanded_height,
-            set_overlay_focusable,
+            set_bar_height,
+            open_or_toggle_popover,
+            commit_popover_layout,
+            close_popover,
+            set_popover_focusable,
+            get_popover_state,
             get_settings,
             set_settings,
             set_overlay_paused,
             get_update_status,
             check_for_updates,
+            get_tray_state,
+            toggle_autostart,
+            toggle_pause,
+            hide_tray_menu,
+            set_tray_menu_size,
+            quit_app,
             copy_to_clipboard,
             open_external_url,
         ])
@@ -259,9 +403,7 @@ pub fn run() {
 
     app.run(move |app_handle, event| {
         if let RunEvent::Exit = event {
-            stop.store(true, Ordering::Relaxed);
-            wake_for_exit.stop();
-            overlay::hide_all(app_handle);
+            app_handle.state::<ShutdownCoordinator>().begin(app_handle);
         }
     });
 }

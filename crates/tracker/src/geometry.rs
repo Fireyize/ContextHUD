@@ -11,10 +11,28 @@ pub fn logical_to_physical(logical: f64, dpi_scale: f64) -> i32 {
     (logical * scale).round().max(1.0) as i32
 }
 
+/// Converts a logical pixel dimension to physical pixels, rounding up so fractional
+/// DPI scales (125%, 150%, 175%) never clip a 1px border or overlap an adjacent edge.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn logical_to_physical_ceil(logical: f64, dpi_scale: f64) -> i32 {
+    let scale = dpi_scale.clamp(MIN_DPI_SCALE, MAX_DPI_SCALE);
+    (logical * scale).ceil().max(1.0) as i32
+}
+
+/// Horizontal alignment rule for a separate popover window positioned above a HUD bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PopoverAlign {
+    /// Center horizontally around `ratio * bar_rect.width` (clamped inside bounds).
+    Cursor(f64),
+    /// Right-align with `bar_rect.right()`.
+    End,
+}
+
 /// Computes the physical screen rect for an overlay window anchored directly above `card_rect`.
 ///
-/// The bottom edge stays anchored at `card_rect.y - gap`, so increasing `logical_height`
-/// (e.g. when a popover opens) grows the window strictly upward without covering the composer.
+/// The bottom edge stays anchored at `card_rect.y - gap`, using ceiling rounding so the
+/// bar's bottom border is never clipped at fractional DPI scales and never overlaps the card.
 #[must_use]
 pub fn overlay_rect_above(
     card_rect: ScreenRect,
@@ -23,11 +41,11 @@ pub fn overlay_rect_above(
     logical_height: f64,
     logical_gap: f64,
 ) -> ScreenRect {
-    let desired_height = logical_to_physical(logical_height, dpi_scale);
+    let desired_height = logical_to_physical_ceil(logical_height, dpi_scale);
     let gap = if logical_gap <= 0.0 {
         0
     } else {
-        logical_to_physical(logical_gap, dpi_scale)
+        logical_to_physical_ceil(logical_gap, dpi_scale)
     };
     let bottom = card_rect.y.saturating_sub(gap);
     let raw_y = bottom.saturating_sub(desired_height);
@@ -41,6 +59,134 @@ pub fn overlay_rect_above(
     } else {
         (card_rect.x, card_rect.width.max(1), raw_y, desired_height)
     };
+    ScreenRect::new(x, y, width, height)
+}
+
+/// Computes the physical screen rect for the standalone popover window positioned cleanly
+/// above `bar_rect`, without moving or resizing the bar window itself.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn popover_rect_above(
+    bar_rect: ScreenRect,
+    window_rect: ScreenRect,
+    dpi_scale: f64,
+    logical_width: f64,
+    logical_height: f64,
+    logical_gap: f64,
+    align: PopoverAlign,
+) -> ScreenRect {
+    let desired_w = logical_to_physical_ceil(logical_width, dpi_scale);
+    let desired_h = logical_to_physical_ceil(logical_height, dpi_scale);
+    let gap = if logical_gap <= 0.0 {
+        0
+    } else {
+        logical_to_physical_ceil(logical_gap, dpi_scale)
+    };
+    let inset = logical_to_physical_ceil(2.0, dpi_scale);
+
+    let (bound_left, bound_right, bound_top) = if window_rect.is_valid() {
+        (
+            window_rect.x.saturating_add(inset),
+            window_rect.right().saturating_sub(inset),
+            window_rect.y.saturating_add(inset),
+        )
+    } else {
+        (
+            bar_rect.x,
+            bar_rect.right(),
+            bar_rect.y.saturating_sub(desired_h).saturating_sub(gap),
+        )
+    };
+
+    let avail_w = bound_right.saturating_sub(bound_left).max(1);
+    let width = desired_w.min(avail_w).max(1);
+
+    // Keep popover horizontally within the bar when the bar is wide enough; otherwise
+    // allow it to spill slightly within the T3 window bounds for narrow split panes.
+    let bar_left = bar_rect.x.saturating_add(inset).max(bound_left);
+    let bar_right = bar_rect.right().saturating_sub(inset).min(bound_right);
+    let (clamp_left, clamp_right) = if bar_right.saturating_sub(bar_left) >= width {
+        (bar_left, bar_right)
+    } else {
+        (bound_left, bound_right)
+    };
+
+    let raw_x = match align {
+        PopoverAlign::End => bar_right.saturating_sub(width),
+        PopoverAlign::Cursor(ratio) => {
+            let clamped_ratio = if ratio.is_finite() {
+                ratio.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let anchor_offset = (f64::from(bar_rect.width.max(1)) * clamped_ratio).round() as i32;
+            bar_rect
+                .x
+                .saturating_add(anchor_offset)
+                .saturating_sub(width / 2)
+        }
+    };
+    let max_x = clamp_right.saturating_sub(width).max(clamp_left);
+    let x = raw_x.clamp(clamp_left, max_x);
+
+    let bottom = bar_rect.y.saturating_sub(gap);
+    let raw_y = bottom.saturating_sub(desired_h);
+    let y = raw_y.max(bound_top);
+    let height = bottom.saturating_sub(y).max(1);
+
+    ScreenRect::new(x, y, width, height)
+}
+
+/// Computes the physical screen rect for the custom dark tray popup menu anchored near
+/// `(anchor_x, anchor_y)` and clamped strictly inside the monitor's usable `work_area`.
+#[must_use]
+pub fn tray_popup_rect(
+    anchor_x: i32,
+    anchor_y: i32,
+    work_area: ScreenRect,
+    dpi_scale: f64,
+    logical_width: f64,
+    logical_height: f64,
+    logical_margin: f64,
+) -> ScreenRect {
+    let desired_w = logical_to_physical_ceil(logical_width, dpi_scale);
+    let desired_h = logical_to_physical_ceil(logical_height, dpi_scale);
+    let margin = if logical_margin <= 0.0 {
+        0
+    } else {
+        logical_to_physical_ceil(logical_margin, dpi_scale)
+    };
+
+    if !work_area.is_valid() {
+        return ScreenRect::new(
+            anchor_x.saturating_sub(desired_w / 2),
+            anchor_y.saturating_sub(desired_h).saturating_sub(margin),
+            desired_w,
+            desired_h,
+        );
+    }
+
+    let min_x = work_area.x.saturating_add(margin);
+    let max_right = work_area.right().saturating_sub(margin);
+    let width = desired_w.min(max_right.saturating_sub(min_x).max(1));
+    let max_x = max_right.saturating_sub(width).max(min_x);
+    let x = anchor_x.saturating_sub(width / 2).clamp(min_x, max_x);
+
+    let min_y = work_area.y.saturating_add(margin);
+    let max_bottom = work_area.bottom().saturating_sub(margin);
+    let height = desired_h.min(max_bottom.saturating_sub(min_y).max(1));
+    let max_y = max_bottom.saturating_sub(height).max(min_y);
+
+    // If the click is in the upper half of the monitor (top taskbar), open below the cursor;
+    // otherwise (standard bottom taskbar or overflow flyout) open cleanly above the taskbar.
+    let center_y = work_area.y.saturating_add(work_area.height / 2);
+    let raw_y = if anchor_y < center_y {
+        anchor_y.saturating_add(margin)
+    } else {
+        anchor_y.saturating_sub(height).saturating_sub(margin)
+    };
+    let y = raw_y.clamp(min_y, max_y);
+
     ScreenRect::new(x, y, width, height)
 }
 
@@ -92,8 +238,9 @@ fn composers_equivalent(a: &TrackedComposer, b: &TrackedComposer) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        logical_to_physical, overlay_rect_above, snapshots_equivalent, sort_and_index_composers,
-        translate_composers,
+        PopoverAlign, logical_to_physical, logical_to_physical_ceil, overlay_rect_above,
+        popover_rect_above, snapshots_equivalent, sort_and_index_composers, translate_composers,
+        tray_popup_rect,
     };
     use crate::model::{ScreenRect, TrackedComposer, TrackedWindow, TrackingSnapshot};
 
@@ -193,5 +340,84 @@ mod tests {
             ..window
         });
         assert!(!snapshots_equivalent(&a, &b));
+    }
+
+    #[test]
+    fn ceiling_dpi_conversion_prevents_bottom_edge_clipping() {
+        for (logical, scale, expected) in [
+            (38.0, 1.0, 38),
+            (38.0, 1.25, 48),
+            (37.0, 1.25, 47),
+            (38.0, 1.5, 57),
+            (39.0, 1.5, 59),
+            (38.0, 1.75, 67),
+            (38.0, 2.0, 76),
+        ] {
+            let physical = logical_to_physical_ceil(logical, scale);
+            assert_eq!(physical, expected);
+            assert!(f64::from(physical) / scale >= logical - 1e-9);
+        }
+    }
+
+    #[test]
+    fn places_separate_popover_cleanly_above_bar_without_moving_bar() {
+        let window = ScreenRect::new(100, 50, 1400, 950);
+        let card = ScreenRect::new(350, 820, 720, 110);
+        let bar = overlay_rect_above(card, window, 1.25, 40.0, 6.0);
+
+        let settings_pop =
+            popover_rect_above(bar, window, 1.25, 348.0, 420.0, 8.0, PopoverAlign::End);
+        assert_eq!(settings_pop.bottom(), bar.y - 10);
+        assert_eq!(settings_pop.right(), bar.right() - 3);
+        assert_eq!(settings_pop.width, 435);
+
+        let cursor_pop = popover_rect_above(
+            bar,
+            window,
+            1.25,
+            348.0,
+            300.0,
+            8.0,
+            PopoverAlign::Cursor(0.5),
+        );
+        assert_eq!(cursor_pop.bottom(), bar.y - 10);
+        assert!(cursor_pop.x >= bar.x);
+        assert!(cursor_pop.right() <= bar.right());
+    }
+
+    #[test]
+    fn keeps_split_pane_popover_inside_window_when_bar_is_narrow() {
+        let window = ScreenRect::new(0, 0, 1200, 900);
+        let narrow_bar = ScreenRect::new(20, 760, 260, 40);
+        let pop = popover_rect_above(
+            narrow_bar,
+            window,
+            1.0,
+            348.0,
+            320.0,
+            8.0,
+            PopoverAlign::Cursor(0.2),
+        );
+        assert_eq!(pop.width, 348);
+        assert!(pop.x >= window.x);
+        assert!(pop.right() <= window.right());
+        assert_eq!(pop.bottom(), narrow_bar.y - 8);
+    }
+
+    #[test]
+    fn clamps_tray_popup_inside_monitor_work_area() {
+        let work = ScreenRect::new(0, 0, 1920, 1032);
+        // Click near bottom-right taskbar tray icon.
+        let pop = tray_popup_rect(1870, 1055, work, 1.25, 252.0, 240.0, 8.0);
+        assert!(pop.x >= work.x + 10);
+        assert!(pop.right() <= work.right() - 10);
+        assert!(pop.y >= work.y + 10);
+        assert!(pop.bottom() <= work.bottom() - 10);
+
+        // Click near top taskbar.
+        let top_work = ScreenRect::new(0, 48, 1920, 1032);
+        let top_pop = tray_popup_rect(1800, 24, top_work, 1.0, 252.0, 240.0, 8.0);
+        assert_eq!(top_pop.y, top_work.y + 8);
+        assert!(top_pop.right() <= top_work.right() - 8);
     }
 }

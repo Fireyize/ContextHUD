@@ -5,6 +5,12 @@ export const EVENT_PANE_UPDATE = "contexthud:pane-update";
 export const EVENT_SNAPSHOT_UPDATE = "contexthud:snapshot-update";
 export const EVENT_SETTINGS_UPDATE = "contexthud:settings-update";
 export const EVENT_UPDATE_STATUS = "contexthud:update-status";
+export const EVENT_POPOVER_STATE = "contexthud:popover-state";
+export const EVENT_TRAY_STATE = "contexthud:tray-state";
+
+export type PopoverMode = "none" | "details" | "settings";
+export type PopoverAlign = "cursor" | "end";
+export type PopoverTrigger = "bar" | "cache" | "sub" | null;
 
 export type AgentRole = "parent" | "subagent";
 
@@ -180,4 +186,24 @@ export interface SnapshotUpdateEvent {
   readonly paneIndex?: number;
   readonly threadId: string;
   readonly snapshot: ThreadSnapshot | null;
+}
+
+export interface PopoverStatePayload {
+  readonly openId: number;
+  readonly mode: PopoverMode;
+  readonly paneIndex: number;
+  readonly trigger: PopoverTrigger;
+  readonly align: PopoverAlign;
+  readonly clickRatio: number;
+  readonly maxHeight: number;
+  readonly originCss: string;
+  readonly pane: PanePayload | null;
+}
+
+export interface TrayMenuState {
+  readonly attached: boolean;
+  readonly paused: boolean;
+  readonly autostartEnabled: boolean;
+  readonly version: string;
+  readonly updateStatus: UpdateStatus;
 }
