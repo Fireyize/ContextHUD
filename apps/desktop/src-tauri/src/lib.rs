@@ -331,6 +331,7 @@ pub fn run() {
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_for_tracker = Arc::clone(&stop);
+    let stop_for_updater = Arc::clone(&stop);
     let telemetry_wake = Arc::new(TelemetryWake::new());
     let wake_for_setup = Arc::clone(&telemetry_wake);
     let shutdown = ShutdownCoordinator {
@@ -355,6 +356,7 @@ pub fn run() {
             overlay::prewarm(&handle)?;
             tray::setup(&handle)?;
             telemetry::spawn_loop(handle.clone(), wake_for_setup)?;
+            updater::spawn_startup_check(handle.clone(), Arc::clone(&stop_for_updater));
 
             let tracker_handle = handle.clone();
             let stop_flag = Arc::clone(&stop_for_tracker);

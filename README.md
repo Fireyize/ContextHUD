@@ -9,10 +9,11 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Rust-DEA584?style=flat-square&logo=rust&logoColor=black" alt="Rust" />
+  <img src="https://img.shields.io/badge/Tauri%20v2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
-  <img src="https://img.shields.io/badge/Node.js-22.5%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22.5+" />
-  <img src="https://img.shields.io/badge/Electron-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron" />
   <img src="https://img.shields.io/badge/SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" />
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 10 / 11" />
   <img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" />
 </p>
 
@@ -20,130 +21,66 @@
   <img src="assets/hud-bar.gif" alt="ContextHUD live composer bar" width="560" />
 </p>
 
-## How much context do I have left in T3 Code?
+Scrolling through `/context` output just to see how much room is left in a thread breaks your flow. ContextHUD is a standalone, read-only desktop overlay that sits right above each visible composer in T3 Code Desktop, showing live auto-compact headroom, Smart Cache warmth, and subagent token totals without modifying any T3 Code files.
 
-Scrolling through pages of `/context` output just to see how full your chat is? ContextHUD puts a live bar above the box where you type in T3 Code Desktop. Glance at it before your next prompt, or open the drawer when you want the token breakdown.
+## Download & Install
 
-**Why does my thread compact when the model window still has room?** Your provider can set an earlier compaction threshold. ContextHUD reads that limit from supported Claude and Codex settings and uses it as 100% on the bar. You can also set a custom limit for the display.
+> **[Download the latest Windows installer (GitHub Releases)](https://github.com/Fireyize/ContextHUD/releases/latest)**
 
-**Why does the bar drop after compaction?** Compaction frees room in the current context. The bar reflects that room, while the thread’s cumulative token count includes earlier work.
+1. Open the [latest GitHub Release](https://github.com/Fireyize/ContextHUD/releases/latest) and download **`ContextHUD_<version>_x64-setup.exe`** (for example, `ContextHUD_0.3.0_x64-setup.exe`).
+2. Double-click the installer. It installs for your user account with **no administrator prompt**, adds a **ContextHUD** Start menu shortcut so Windows Search finds it, and launches into the system tray.
+3. Open T3 Code Desktop — the HUD bar attaches above each visible composer automatically. To uninstall anytime, remove **ContextHUD** from **Windows Settings -> Apps**.
 
-**Which agent used the tokens?** Open the side dock in the parent conversation and expand a child to see its cached input, uncached input, and output tokens. If you switch providers mid-thread, earlier children stay in the dock.
-
-T3’s built-in Context window setting shows reported usage. ContextHUD measures the bar against your compaction limit and lets you choose its size and position. [T3 Code context settings](https://github.com/pingdotgg/t3code/blob/main/docs/user/composer.md#commands-and-skills)
-
-## Quick start
-
-You’ll need T3 Code Desktop and Node.js 22.5+. This unofficial overlay loads when T3 starts. The installer keeps T3’s original app archive. To remove ContextHUD, click **Uninstall ContextHUD** at the bottom of the HUD’s settings panel. It restores that archive, deletes ContextHUD’s files and restarts T3.
-
-### What happens to my conversations?
-
-In v0.2.8 the HUD opens T3’s SQLite database read-only and parses provider transcripts on your computer. It builds an in-memory view with thread and agent titles, models, timestamps, token counts, and cache information. Some matching uses message text. For example, the Antigravity reader compares a child’s initial prompt with T3’s record to credit its tokens to the right child. The desktop runtime sends the resulting view to the overlay inside T3. [SQLite reader](https://github.com/Fireyize/ContextHUD/blob/v0.2.8/src/telemetry/sqliteReader.ts) · [Child matching](https://github.com/Fireyize/ContextHUD/blob/v0.2.8/src/telemetry/monitor.ts) · [Desktop runtime](https://github.com/Fireyize/ContextHUD/blob/v0.2.8/src/runtime/main.ts)
-
-T3 and your providers keep their existing history. ContextHUD keeps its own settings, installation files, and a local runtime error log. For linked threads it reads events on T3’s existing connection and records already cached by T3. The release downloader requests a manifest and files from GitHub Releases. Its GET requests identify the ContextHUD version and carry no prompts, transcripts, or usage snapshots. [Linked-thread reader](https://github.com/Fireyize/ContextHUD/blob/v0.2.8/src/ui/remoteTelemetry.ts) · [Release requests](https://github.com/Fireyize/ContextHUD/blob/v0.2.8/src/updater/client.ts)
-
-### For developers
-
-To install the overlay, run the block for your platform in an empty folder. It downloads the v0.2.8 CLI and checks its SHA-256 before running it.
-
-**Windows PowerShell**
-
-```powershell
-& {
-  $cli = './contexthud.mjs'
-  Invoke-WebRequest 'https://github.com/Fireyize/ContextHUD/releases/download/v0.2.8/contexthud.mjs' -OutFile $cli -ErrorAction Stop
-  if ((Get-FileHash $cli -Algorithm SHA256).Hash -ne '86f18d623abd1517636041f55b9a93309f08b8845ca449427deb857b47074665') { throw 'Checksum mismatch' }
-  node $cli install
-}
-```
-
-**macOS / Linux**
+**Windows SmartScreen & build verification:** Because new open-source releases are unsigned, Windows SmartScreen may show *"Windows protected your PC"* on first run — click **More info -> Run anyway**. Every release asset is compiled by GitHub Actions from the tagged source with a signed build provenance attestation and `SHA256SUMS.txt`:
 
 ```sh
-curl -fL https://github.com/Fireyize/ContextHUD/releases/download/v0.2.8/contexthud.mjs -o contexthud.mjs &&
-  printf '%s  %s\n' 86f18d623abd1517636041f55b9a93309f08b8845ca449427deb857b47074665 contexthud.mjs | shasum -a 256 -c - &&
-  node ./contexthud.mjs install
+gh attestation verify ContextHUD_0.3.0_x64-setup.exe --repo Fireyize/ContextHUD
 ```
 
-After installation, open a conversation and look above the composer for the context bar.
+## Features
 
-### For AI agents
+- **Zero-patching standalone architecture.** Runs as a separate native desktop overlay using Windows UI Automation, never touching T3 Code's `app.asar` and surviving every T3 Code update.
+- **Auto-compact aware context bar.** Reads compaction thresholds from Claude settings/environment variables and Codex config so 100% on the bar reflects when compaction actually triggers, with optional custom caps (`200k`, `400k`, `500k`, `1M`, or shorthand like `180k` / `1.5M`).
+- **Smart Cache warmth and timer.** Reads exact 5-minute and 1-hour ephemeral cache TTLs from Claude transcripts and learns empirical cache windows for Codex and Antigravity, shown as a warm, warming, cooling, or cold pill or bar.
+- **Live subagents breakdown.** Tracks active and completed subagents across Claude, Codex, Antigravity, and OpenCode—including across mid-thread provider switches—with expandable uncached, cached, cache-create, and output token counts.
+- **Native split-pane tracking and zero-jump popovers.** Tracks every visible composer simultaneously in T3 Code split view with per-monitor DPI scaling and strict relative z-ordering, opening details and settings in separate popovers without shifting or clipping the bar.
+- **Non-activating system tray and auto-sleep.** Drops to near-zero CPU when T3 Code is closed and provides Pause/Resume (with a grey paused tray icon), Launch at Startup, and passive update checks from a custom dark tray menu.
+- **Resets cleanly on `/clear` and compaction.** Clears stale occupancy immediately after conversation resets while preserving cumulative thread token totals across the session.
 
-When you want your agent to install the overlay, copy this request into it:
+## Zero patching, privacy & tradeoffs
 
-```text
-Install the ContextHUD overlay on T3 Code Desktop. Check for Node.js 22.5+.
-Download contexthud.mjs and SHA256SUMS.txt from the v0.2.8 release:
-https://github.com/Fireyize/ContextHUD/releases/tag/v0.2.8
-Compare the CLI's SHA-256 with its entry in SHA256SUMS.txt. Stop on mismatch.
-Review the tagged startup shim, telemetry readers, and release downloader in the v0.2.8 source tree at https://github.com/Fireyize/ContextHUD/tree/v0.2.8/src. If the code differs from the data handling described here, stop and tell me what differs. Run node ./contexthud.mjs install after verification.
-On Windows, leave T3 open during install and tell me when to close it normally.
-When you're done, tell me that Uninstall ContextHUD at the bottom of the HUD's settings panel removes it and restores stock T3.
-```
-
-### What installation changes
-
-The installer saves T3’s original app as `_app.asar` and puts a small loader at `app.asar`. If loading the HUD throws an error, the loader catches it and continues to T3’s original app. On Windows, if T3 is open, a one-time helper finishes the swap on exit and reopens T3.
-
-To restore the stock archive and remove ContextHUD, click **Uninstall ContextHUD** at the bottom of the HUD’s settings panel and confirm. It deletes `~/.t3/contexthud` and restarts T3. From a terminal, run:
-
-```sh
-node "$HOME/.t3/contexthud/contexthud.mjs" uninstall
-```
-
-### Review the release
-
-The CLI runs with your Node process’s permissions. To review what the inspector reads, follow the [v0.2.8 CLI entry point](https://github.com/Fireyize/ContextHUD/blob/v0.2.8/src/cli/index.ts) into the [telemetry readers](https://github.com/Fireyize/ContextHUD/tree/v0.2.8/src/telemetry). For the overlay, the [startup shim](https://github.com/Fireyize/ContextHUD/blob/v0.2.8/src/runtime/shim.ts) and [release downloader](https://github.com/Fireyize/ContextHUD/blob/v0.2.8/src/updater/client.ts) show how it starts and retrieves updates.
-
-The [v0.2.8 release build](https://github.com/Fireyize/ContextHUD/actions/runs/47518799087) ran the project's checks, built the tagged source and published the assets. The CLI digest above was checked against the downloadable file. The project publishes both the file and its checksum. In the standalone quick start, that checksum covers the CLI. The CLI then downloads the runtime for its version and checks each file size and SHA-256 against the published release manifest. At startup, the loader runs the installed runtime inside T3 before opening the original app. See the [tagged release workflow](https://github.com/Fireyize/ContextHUD/blob/v0.2.8/.github/workflows/release.yml) for the build steps.
+- **No T3 Code files modified:** ContextHUD never edits `app.asar`, never injects code into T3 Code, and never asks for administrator privileges.
+- **Strictly read-only telemetry:** Reads T3 Code's local `statev2.sqlite` database and local provider transcripts (Claude, Codex, Antigravity, OpenCode) strictly read-only, and observes composer positions passively via Windows UI Automation.
+- **Minimal local storage:** Writes only its own small `settings.json` inside `%APPDATA%\ContextHUD`.
+- **No provider quota polling:** Never calls or polls private provider usage or limits endpoints. Passive update checks read only ContextHUD's public GitHub Releases and never download or install updates automatically.
+- **Platform & current tradeoffs:**
+  - **Windows 10 / 11** is supported in `v0.3.0`; macOS support is planned next.
+  - Clicking the optional `/compact` button copies `/compact` to your clipboard instead of modifying T3 Code's DOM.
+  - Linked remote threads display only the telemetry T3 Code caches locally in SQLite.
 
 <details>
-<summary>CLI commands and building from source</summary>
+<summary>Building from source</summary>
 
-After installing, run any command from `~/.t3/contexthud/contexthud.mjs` (on Windows: `%USERPROFILE%\.t3\contexthud\contexthud.mjs`):
-
-```bash
-node ~/.t3/contexthud/contexthud.mjs inspect --subagents  # Read-only telemetry inspector
-node ~/.t3/contexthud/contexthud.mjs status               # Check install state, pending swaps, and shim health
-node ~/.t3/contexthud/contexthud.mjs doctor               # Run environment and telemetry diagnostics
-node ~/.t3/contexthud/contexthud.mjs check-update         # Check GitHub Releases without modifying files
-node ~/.t3/contexthud/contexthud.mjs update --remote      # Download, verify SHA-256, and stage latest release
-node ~/.t3/contexthud/contexthud.mjs disable              # Safe-mode pause without touching app.asar
-node ~/.t3/contexthud/contexthud.mjs enable               # Re-enable after safe-mode pause
-node ~/.t3/contexthud/contexthud.mjs rollback             # Restore stock app.asar (finishes on exit on Windows if T3 is open)
-node ~/.t3/contexthud/contexthud.mjs uninstall            # Restore stock app.asar and completely remove ~/.t3/contexthud
-```
-
-To audit or build from source (requires **pnpm**):
+Requires **Rust** (`1.100+`), **Node.js** (`22+`), and **pnpm**.
 
 ```bash
 git clone https://github.com/Fireyize/ContextHUD.git
 cd ContextHUD
-pnpm install
-pnpm build
-node dist/cli/index.js install
+pnpm --dir apps/desktop install
+pnpm --dir apps/desktop run build
+cargo build -p contexthud-desktop --release --features custom-protocol
+```
+
+To build the Windows NSIS installer locally:
+
+```bash
+pnpm --dir apps/desktop exec tauri build --bundles nsis
 ```
 
 </details>
 
-## Features
-
-- **Auto-compact aware context bar.** Detects your real compaction limit from Claude settings/environment variables and Codex config so 100% on the bar reflects when compaction actually triggers, with optional manual caps (`200k`, `400k`, `500k`, `1M`, or any custom cap like `180k` or `1.5M`).
-- **Smart Cache warmth and timer.** Reads exact 5-minute and 1-hour ephemeral cache TTLs from Claude transcripts and learns empirical cache windows for Codex and Antigravity from consecutive turns, displayed as a warm, warming, cooling, or cold pill or bar.
-- **Live subagents side dock.** Tracks running and completed subagents across Claude, Codex, Antigravity, and OpenCode—even across mid-thread provider handoffs—with expandable uncached, cached, cache-create, and output token breakdowns.
-- **Customizable composer or corner placement.** Docks cleanly above the T3 Code composer or floats in any screen corner with configurable bar height, a flat or rounded bar end, optional percentage and provider logo, and a one-click `/compact` shortcut, isolated in a Shadow DOM without mutating T3 Code's React tree.
-- **Resets cleanly on `/clear` and compaction.** Detects conversation resets and clears stale occupancy immediately while preserving cumulative thread token totals across the session.
-- **Non-destructive install and live hot-reload updates.** Uses a fail-open Electron bootstrap shim that keeps T3 Code's stock `app.asar` intact as `_app.asar`, finishes Windows installs cleanly on close, and includes a SHA-256 verified one-click Update button in HUD Settings that hot-reloads compatible updates in place without restarting T3 Code (never auto-updates in the background).
-- **Read-only CLI inspector.** Query recent threads, active subagents, or JSON telemetry snapshots straight from your terminal with `contexthud inspect` without installing the overlay.
-
-## Data sources and accuracy
-
-On your desktop, ContextHUD reads T3’s SQLite state and provider transcripts. On a linked thread, it uses T3’s existing connection and local cache. If the remote turn reports input tokens without a context-used count, the HUD can use that input count as an estimate. ContextHUD never polls provider quota endpoints. Installation and update checks contact GitHub Releases.
-
-The bar uses the detected or manually configured compaction limit. Claude transcripts report cache lifetimes. Codex and Antigravity cache timers estimate warmth from previous turns.
-
 ## Status
 
-Active early release, verified live on T3 Code Desktop with multi-provider telemetry (Claude, Codex, Antigravity, and OpenCode), Smart Cache tracking, auto-compact detection, customizable composer-anchored HUD, side subagents dock, and one-click hot-reload updates. See [CHANGELOG.md](CHANGELOG.md) or [GitHub Releases](https://github.com/Fireyize/ContextHUD/releases) for release history. ContextHUD is an independent, unofficial add-on and is not affiliated with or endorsed by Ping Labs / T3 Tools.
+`v0.3.0` is the first standalone Rust + Tauri v2 release on Windows 10 / 11, with macOS support planned next. See [CHANGELOG.md](CHANGELOG.md) or [GitHub Releases](https://github.com/Fireyize/ContextHUD/releases) for release history. ContextHUD is an independent, unofficial add-on and is not affiliated with or endorsed by Ping Labs / T3 Tools.
 
 See [NOTICE](NOTICE) for third-party acknowledgements and [LICENSE](LICENSE) for MIT license terms.
