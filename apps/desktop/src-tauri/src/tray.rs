@@ -1,12 +1,15 @@
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use contexthud_tracker::{
-    configure_tray_popup_window, cursor_screen_pos, geometry::tray_popup_rect, hide_overlay_window,
-    monitor_work_area_and_dpi, show_tray_popup_window,
+    ScreenRect, configure_tray_popup_window, cursor_screen_pos, geometry::tray_popup_rect,
+    hide_overlay_window, monitor_work_area_and_dpi, read_pointer_and_escape_state,
+    show_tray_popup_window,
 };
 use tauri::{
-    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
     image::Image,
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
 };
@@ -26,7 +29,8 @@ const MAX_POPUP_WIDTH: f64 = 320.0;
 const MIN_POPUP_HEIGHT: f64 = 160.0;
 const MAX_POPUP_HEIGHT: f64 = 420.0;
 const POPUP_MARGIN_LOGICAL: f64 = 8.0;
-const BLUR_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(250);
+const POPUP_DISMISS_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const DISMISS_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(250);
 
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray.png");
 const TRAY_PAUSED_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-paused.png");
@@ -64,10 +68,12 @@ struct TrayHandles {
     icon_variant: TrayIconVariant,
     popup_hwnd: u64,
     popup_visible: bool,
+    popup_rect: ScreenRect,
     popup_width: f64,
     popup_height: f64,
     last_anchor: Option<(i32, i32)>,
-    last_blur_hide: Option<Instant>,
+    last_dismiss_hide: Option<Instant>,
+    dismiss_stop: Option<Arc<AtomicBool>>,
 }
 
 /// Managed tray state holding the `TrayIcon` handle and custom dark popup window metadata.
@@ -115,10 +121,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         icon_variant: TrayIconVariant::Normal,
         popup_hwnd,
         popup_visible: false,
+        popup_rect: ScreenRect::default(),
         popup_width: DEFAULT_POPUP_WIDTH,
         popup_height: DEFAULT_POPUP_HEIGHT,
         last_anchor: None,
-        last_blur_hide: None,
+        last_dismiss_hide: None,
+        dismiss_stop: None,
     });
     drop(guard);
 
@@ -204,7 +212,7 @@ pub fn set_popup_size(app: &AppHandle, logical_width: f64, logical_height: f64) 
     handles.popup_width = width;
     handles.popup_height = height;
 
-    if changed && handles.popup_visible {
+    let reposition = if changed && handles.popup_visible {
         let anchor = handles
             .last_anchor
             .or_else(cursor_screen_pos)
@@ -219,14 +227,22 @@ pub fn set_popup_size(app: &AppHandle, logical_width: f64, logical_height: f64) 
             handles.popup_height,
             POPUP_MARGIN_LOGICAL,
         );
-        if handles.popup_hwnd != 0 {
-            show_tray_popup_window(handles.popup_hwnd, rect);
-        }
+        handles.popup_rect = rect;
+        Some((handles.popup_hwnd, rect))
+    } else {
+        None
+    };
+    drop(guard);
+
+    if let Some((hwnd, rect)) = reposition
+        && hwnd != 0
+    {
+        show_tray_popup_window(hwnd, rect);
     }
 }
 
-/// Hides the custom tray popup window.
-pub fn hide_popup(app: &AppHandle, from_blur: bool) {
+/// Hides the custom tray popup window and stops its outside-click/Escape dismiss watcher.
+pub fn hide_popup(app: &AppHandle, record_debounce: bool) {
     let tray_state = app.state::<TrayState>();
     let mut guard = tray_state
         .handles
@@ -235,16 +251,25 @@ pub fn hide_popup(app: &AppHandle, from_blur: bool) {
     let Some(handles) = guard.as_mut() else {
         return;
     };
+    let stop = handles.dismiss_stop.take();
     if !handles.popup_visible {
+        drop(guard);
+        if let Some(flag) = stop {
+            flag.store(true, Ordering::Release);
+        }
         return;
     }
     handles.popup_visible = false;
-    if from_blur {
-        handles.last_blur_hide = Some(Instant::now());
+    handles.popup_rect = ScreenRect::default();
+    if record_debounce {
+        handles.last_dismiss_hide = Some(Instant::now());
     }
     let hwnd = handles.popup_hwnd;
     drop(guard);
 
+    if let Some(flag) = stop {
+        flag.store(true, Ordering::Release);
+    }
     if hwnd != 0 {
         hide_overlay_window(hwnd);
     } else if let Some(webview) = app.get_webview_window(TRAY_MENU_LABEL) {
@@ -262,6 +287,9 @@ pub fn teardown(app: &AppHandle) {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
     if let Some(handles) = taken {
+        if let Some(flag) = handles.dismiss_stop {
+            flag.store(true, Ordering::Release);
+        }
         if handles.popup_hwnd != 0 {
             hide_overlay_window(handles.popup_hwnd);
         }
@@ -288,52 +316,121 @@ fn toggle_popup(app: &AppHandle, click_pos: (i32, i32)) {
     };
 
     if handles.popup_visible {
-        handles.popup_visible = false;
-        let hwnd = handles.popup_hwnd;
         drop(guard);
-        if hwnd != 0 {
-            hide_overlay_window(hwnd);
-        }
+        hide_popup(app, false);
         return;
     }
 
-    // Ignore the tray click-up if clicking the tray icon just closed the popup via focus loss.
+    // Ignore the tray click-up if clicking the tray icon just closed the popup on mouse-down.
     if handles
-        .last_blur_hide
-        .is_some_and(|t| t.elapsed() < BLUR_TOGGLE_DEBOUNCE)
+        .last_dismiss_hide
+        .is_some_and(|t| t.elapsed() < DISMISS_TOGGLE_DEBOUNCE)
     {
-        handles.last_blur_hide = None;
+        handles.last_dismiss_hide = None;
         return;
     }
 
     let anchor = cursor_screen_pos().unwrap_or(click_pos);
-    handles.last_anchor = Some(anchor);
-    handles.popup_visible = true;
-    let hwnd = handles.popup_hwnd;
-    let width = handles.popup_width;
-    let height = handles.popup_height;
-    drop(guard);
-
-    if app.get_webview_window(TRAY_MENU_LABEL).is_some() {
-        let _ = app.emit_to(TRAY_MENU_LABEL, EVENT_TRAY_STATE, &state);
-    }
-
     let (work_area, dpi) = monitor_work_area_and_dpi(anchor.0, anchor.1);
     let rect = tray_popup_rect(
         anchor.0,
         anchor.1,
         work_area,
         dpi,
-        width,
-        height,
+        handles.popup_width,
+        handles.popup_height,
         POPUP_MARGIN_LOGICAL,
     );
+    handles.last_anchor = Some(anchor);
+    handles.popup_visible = true;
+    handles.popup_rect = rect;
+    let hwnd = handles.popup_hwnd;
+    drop(guard);
+
+    if app.get_webview_window(TRAY_MENU_LABEL).is_some() {
+        let _ = app.emit_to(TRAY_MENU_LABEL, EVENT_TRAY_STATE, &state);
+    }
+
     if hwnd != 0 {
         show_tray_popup_window(hwnd, rect);
     } else if let Some(webview) = app.get_webview_window(TRAY_MENU_LABEL) {
         let _ = webview.show();
-        let _ = webview.set_focus();
     }
+
+    start_popup_dismiss_watcher(app);
+}
+
+fn start_popup_dismiss_watcher(app: &AppHandle) {
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let tray_state = app.state::<TrayState>();
+        let mut guard = tray_state
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(handles) = guard.as_mut() else {
+            return;
+        };
+        if !handles.popup_visible {
+            return;
+        }
+        if let Some(prev) = handles.dismiss_stop.replace(Arc::clone(&stop)) {
+            prev.store(true, Ordering::Release);
+        }
+    }
+
+    let app_handle = app.clone();
+    let _ = thread::Builder::new()
+        .name("contexthud-tray-dismiss".into())
+        .spawn(move || {
+            let initial = read_pointer_and_escape_state();
+            let mut was_mouse_down = initial.any_mouse_down;
+            let mut was_escape_down = initial.escape_down;
+
+            while !stop.load(Ordering::Acquire) {
+                thread::sleep(POPUP_DISMISS_POLL_INTERVAL);
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+
+                let current = read_pointer_and_escape_state();
+                let escape_pressed = !was_escape_down && current.escape_down;
+                let mouse_pressed = !was_mouse_down && current.any_mouse_down;
+                was_mouse_down = current.any_mouse_down;
+                was_escape_down = current.escape_down;
+
+                if escape_pressed {
+                    let app_inner = app_handle.clone();
+                    let _ = app_handle.run_on_main_thread(move || {
+                        hide_popup(&app_inner, false);
+                    });
+                    break;
+                }
+
+                if mouse_pressed && let Some((cx, cy)) = current.cursor {
+                    let (visible, rect) = {
+                        let tray_state = app_handle.state::<TrayState>();
+                        let guard = tray_state
+                            .handles
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard.as_ref().map_or((false, ScreenRect::default()), |h| {
+                            (h.popup_visible, h.popup_rect)
+                        })
+                    };
+                    if !visible {
+                        break;
+                    }
+                    if !rect.contains_point(cx, cy) {
+                        let app_inner = app_handle.clone();
+                        let _ = app_handle.run_on_main_thread(move || {
+                            hide_popup(&app_inner, true);
+                        });
+                        break;
+                    }
+                }
+            }
+        });
 }
 
 fn spawn_tray_popup_window(app: &AppHandle) -> tauri::Result<u64> {
@@ -344,7 +441,7 @@ fn spawn_tray_popup_window(app: &AppHandle) -> tauri::Result<u64> {
         .transparent(true)
         .shadow(false)
         .skip_taskbar(true)
-        .focusable(true)
+        .focusable(false)
         .resizable(false)
         .always_on_top(true)
         .visible(false)
@@ -355,13 +452,6 @@ fn spawn_tray_popup_window(app: &AppHandle) -> tauri::Result<u64> {
     if hwnd != 0 {
         configure_tray_popup_window(hwnd);
     }
-
-    let app_for_blur = app.clone();
-    webview.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
-            hide_popup(&app_for_blur, true);
-        }
-    });
 
     Ok(hwnd)
 }

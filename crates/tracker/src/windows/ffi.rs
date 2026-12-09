@@ -47,9 +47,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, IsWindowVisible, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_REMOVE,
     PeekMessageW, PostThreadMessageW, QS_ALLINPUT, SMTO_ABORTIFHUNG, SW_HIDE, SWP_HIDEWINDOW,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_GETOBJECT, WM_QUIT, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_GETOBJECT, WM_QUIT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -668,7 +668,8 @@ pub fn read_pointer_and_escape_state() -> PointerAndEscapeState {
     }
 }
 
-/// Configures the custom dark tray popup window as a focusable, skip-taskbar, borderless tool window.
+/// Configures the custom dark tray popup window as a non-activating, skip-taskbar, clickable,
+/// borderless tool window so opening or clicking it never steals Windows foreground focus.
 pub fn configure_tray_popup_window(popup_hwnd_id: u64) {
     let hwnd = u64_to_hwnd(popup_hwnd_id);
     // SAFETY: Updates extended styles and DWM corner preference on our own tray popup HWND.
@@ -677,8 +678,8 @@ pub fn configure_tray_popup_window(popup_hwnd_id: u64) {
             return;
         }
         let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let add = WS_EX_TOOLWINDOW.0 as isize;
-        let remove = (WS_EX_APPWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0 as isize;
+        let add = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW).0 as isize;
+        let remove = (WS_EX_APPWINDOW | WS_EX_TRANSPARENT).0 as isize;
         let next = (current | add) & !remove;
         if next != current {
             let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
@@ -693,11 +694,11 @@ pub fn configure_tray_popup_window(popup_hwnd_id: u64) {
     }
 }
 
-/// Positions, raises above the taskbar, shows, and activates the custom tray popup window
-/// so clicking anywhere outside it immediately triggers focus loss and hides it.
+/// Positions and shows the custom tray popup window in the topmost band above the taskbar
+/// strictly without activating it or stealing Windows focus.
 pub fn show_tray_popup_window(popup_hwnd_id: u64, rect: ScreenRect) {
     let hwnd = u64_to_hwnd(popup_hwnd_id);
-    // SAFETY: Shows and activates our own tray popup HWND above the taskbar.
+    // SAFETY: Shows our own non-activating tray popup HWND above the taskbar without activation.
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
             return;
@@ -709,9 +710,8 @@ pub fn show_tray_popup_window(popup_hwnd_id: u64, rect: ScreenRect) {
             rect.y,
             rect.width.max(1),
             rect.height.max(1),
-            SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        let _ = SetForegroundWindow(hwnd);
     }
 }
 

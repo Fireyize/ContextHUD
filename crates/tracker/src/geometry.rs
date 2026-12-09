@@ -2,6 +2,7 @@ use crate::model::{ScreenRect, TrackedComposer, TrackingSnapshot};
 
 const MIN_DPI_SCALE: f64 = 0.5;
 const MAX_DPI_SCALE: f64 = 6.0;
+const TRAY_POINTER_OFFSET_LOGICAL: f64 = 4.0;
 
 /// Converts a logical pixel dimension to physical screen pixels at `dpi_scale`.
 #[must_use]
@@ -137,8 +138,12 @@ pub fn popover_rect_above(
     ScreenRect::new(x, y, width, height)
 }
 
-/// Computes the physical screen rect for the custom dark tray popup menu anchored near
-/// `(anchor_x, anchor_y)` and clamped strictly inside the monitor's usable `work_area`.
+/// Computes the physical screen rect for the custom dark tray popup menu anchored beside
+/// `(anchor_x, anchor_y)` and clamped cleanly inside the monitor's usable `work_area`.
+///
+/// Prefers opening to the right of the cursor when room exists (otherwise flips cleanly to
+/// the left) and above the cursor in the lower half / near a bottom taskbar (or below in the
+/// upper half / near a top taskbar), avoiding spawning directly under the cursor point.
 #[must_use]
 pub fn tray_popup_rect(
     anchor_x: i32,
@@ -156,11 +161,12 @@ pub fn tray_popup_rect(
     } else {
         logical_to_physical_ceil(logical_margin, dpi_scale)
     };
+    let offset = logical_to_physical_ceil(TRAY_POINTER_OFFSET_LOGICAL, dpi_scale);
 
     if !work_area.is_valid() {
         return ScreenRect::new(
-            anchor_x.saturating_sub(desired_w / 2),
-            anchor_y.saturating_sub(desired_h).saturating_sub(margin),
+            anchor_x.saturating_add(offset),
+            anchor_y.saturating_sub(desired_h).saturating_sub(offset),
             desired_w,
             desired_h,
         );
@@ -170,22 +176,50 @@ pub fn tray_popup_rect(
     let max_right = work_area.right().saturating_sub(margin);
     let width = desired_w.min(max_right.saturating_sub(min_x).max(1));
     let max_x = max_right.saturating_sub(width).max(min_x);
-    let x = anchor_x.saturating_sub(width / 2).clamp(min_x, max_x);
+
+    let right_x = anchor_x.saturating_add(offset).max(min_x);
+    let left_x = anchor_x
+        .saturating_sub(width)
+        .saturating_sub(offset)
+        .min(max_x);
+    let x = if right_x.saturating_add(width) <= max_right {
+        right_x
+    } else if left_x >= min_x {
+        left_x
+    } else if max_right.saturating_sub(anchor_x) >= anchor_x.saturating_sub(min_x) {
+        max_x
+    } else {
+        min_x
+    };
 
     let min_y = work_area.y.saturating_add(margin);
     let max_bottom = work_area.bottom().saturating_sub(margin);
     let height = desired_h.min(max_bottom.saturating_sub(min_y).max(1));
     let max_y = max_bottom.saturating_sub(height).max(min_y);
 
-    // If the click is in the upper half of the monitor (top taskbar), open below the cursor;
-    // otherwise (standard bottom taskbar or overflow flyout) open cleanly above the taskbar.
+    // Upper half / top taskbar opens below the cursor; lower half / bottom taskbar or
+    // overflow tray opens above the cursor, flipping if the preferred side cannot fit.
     let center_y = work_area.y.saturating_add(work_area.height / 2);
-    let raw_y = if anchor_y < center_y {
-        anchor_y.saturating_add(margin)
+    let above_y = anchor_y
+        .saturating_sub(height)
+        .saturating_sub(offset)
+        .min(max_y);
+    let below_y = anchor_y.saturating_add(offset).max(min_y);
+    let y = if anchor_y < center_y {
+        if below_y.saturating_add(height) <= max_bottom {
+            below_y
+        } else if above_y >= min_y {
+            above_y
+        } else {
+            below_y.clamp(min_y, max_y)
+        }
+    } else if above_y >= min_y {
+        above_y
+    } else if below_y.saturating_add(height) <= max_bottom {
+        below_y
     } else {
-        anchor_y.saturating_sub(height).saturating_sub(margin)
+        above_y.clamp(min_y, max_y)
     };
-    let y = raw_y.clamp(min_y, max_y);
 
     ScreenRect::new(x, y, width, height)
 }
@@ -405,19 +439,42 @@ mod tests {
     }
 
     #[test]
-    fn clamps_tray_popup_inside_monitor_work_area() {
+    fn anchors_tray_popup_left_and_up_beside_bottom_right_tray_cursor() {
         let work = ScreenRect::new(0, 0, 1920, 1032);
-        // Click near bottom-right taskbar tray icon.
+        // Click near bottom-right taskbar tray icon at 125% DPI (offset = 5px, margin = 10px).
         let pop = tray_popup_rect(1870, 1055, work, 1.25, 252.0, 240.0, 8.0);
+        assert_eq!(pop.right(), 1870 - 5);
+        assert_eq!(pop.bottom(), work.bottom() - 10);
         assert!(pop.x >= work.x + 10);
-        assert!(pop.right() <= work.right() - 10);
         assert!(pop.y >= work.y + 10);
-        assert!(pop.bottom() <= work.bottom() - 10);
+        assert!(!pop.contains_point(1870, 1055));
+    }
 
-        // Click near top taskbar.
+    #[test]
+    fn anchors_tray_popup_right_and_up_beside_overflow_tray_cursor() {
+        let work = ScreenRect::new(0, 0, 1920, 1032);
+        // Click in bottom-middle / overflow flyout where room exists to the right of cursor.
+        let pop = tray_popup_rect(1380, 980, work, 1.25, 252.0, 240.0, 8.0);
+        assert_eq!(pop.x, 1380 + 5);
+        assert_eq!(pop.bottom(), 980 - 5);
+        assert!(pop.right() <= work.right() - 10);
+        assert!(!pop.contains_point(1380, 980));
+    }
+
+    #[test]
+    fn anchors_tray_popup_below_and_beside_top_edge_cursor() {
+        // Top-right taskbar cursor flips left and sits cleanly below the top taskbar.
         let top_work = ScreenRect::new(0, 48, 1920, 1032);
-        let top_pop = tray_popup_rect(1800, 24, top_work, 1.0, 252.0, 240.0, 8.0);
-        assert_eq!(top_pop.y, top_work.y + 8);
-        assert!(top_pop.right() <= top_work.right() - 8);
+        let top_right = tray_popup_rect(1800, 24, top_work, 1.0, 252.0, 240.0, 8.0);
+        assert_eq!(top_right.right(), 1800 - 4);
+        assert_eq!(top_right.y, top_work.y + 8);
+        assert!(!top_right.contains_point(1800, 24));
+
+        // Top-left cursor inside the monitor opens right and directly below the cursor.
+        let work = ScreenRect::new(0, 0, 1920, 1032);
+        let top_left = tray_popup_rect(400, 20, work, 1.0, 252.0, 240.0, 8.0);
+        assert_eq!(top_left.x, 400 + 4);
+        assert_eq!(top_left.y, 20 + 4);
+        assert!(!top_left.contains_point(400, 20));
     }
 }

@@ -132,7 +132,7 @@ pub fn read_pointer_and_escape_state() -> PointerAndEscapeState {
     }
 }
 
-/// Configures a custom tray popup window as focusable, skip-taskbar, and borderless.
+/// Configures a custom tray popup window as non-activating, skip-taskbar, and borderless.
 pub fn configure_tray_popup_window(popup_hwnd: u64) {
     #[cfg(windows)]
     windows::configure_tray_popup_window(popup_hwnd);
@@ -140,7 +140,7 @@ pub fn configure_tray_popup_window(popup_hwnd: u64) {
     stub::configure_tray_popup_window(popup_hwnd);
 }
 
-/// Positions, shows, and activates the custom tray popup window above the taskbar.
+/// Positions and shows the custom tray popup window above the taskbar without stealing focus.
 pub fn show_tray_popup_window(popup_hwnd: u64, rect: ScreenRect) {
     #[cfg(windows)]
     windows::show_tray_popup_window(popup_hwnd, rect);
