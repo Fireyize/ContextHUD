@@ -26,8 +26,11 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [lints.rust]
-# All unsafe Win32/COM calls stay isolated inside src/windows/ffi.rs.
+# All unsafe OS FFI calls stay isolated inside src/windows/ffi.rs and src/macos/ffi.rs.
 unsafe_code = "deny"
 
 [lints.clippy]

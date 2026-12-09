@@ -1,4 +1,4 @@
-export const CONTEXTHUD_VERSION = "0.3.0";
+export const CONTEXTHUD_VERSION = "0.3.1";
 export const GITHUB_URL = "https://github.com/Fireyize/ContextHUD";
 
 export const EVENT_PANE_UPDATE = "contexthud:pane-update";
@@ -204,6 +204,7 @@ export interface TrayMenuState {
   readonly attached: boolean;
   readonly paused: boolean;
   readonly autostartEnabled: boolean;
+  readonly accessibilityTrusted: boolean;
   readonly version: string;
   readonly updateStatus: UpdateStatus;
 }

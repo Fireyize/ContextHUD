@@ -1968,6 +1968,11 @@ a {
   box-shadow: 0 0 8px color-mix(in srgb, var(--success) 65%, transparent);
 }
 
+.tray-status-dot[data-tone="permission"] {
+  background: var(--warning);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--warning) 60%, transparent);
+}
+
 @keyframes t3t-tray-pulse {
   0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 55%, transparent); }
   70%  { box-shadow: 0 0 0 5px transparent; }

@@ -14,6 +14,7 @@
   <img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" />
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 10 / 11" />
+  <img src="https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+" />
   <img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" />
 </p>
 
@@ -25,41 +26,63 @@ Scrolling through `/context` output just to see how much room is left in a threa
 
 ## Download & Install
 
-> **[Download the latest Windows installer (GitHub Releases)](https://github.com/Fireyize/ContextHUD/releases/latest)**
+> **[Download the latest release for Windows & macOS (GitHub Releases)](https://github.com/Fireyize/ContextHUD/releases/latest)**
 
-1. Open the [latest GitHub Release](https://github.com/Fireyize/ContextHUD/releases/latest) and download **`ContextHUD_<version>_x64-setup.exe`** (for example, `ContextHUD_0.3.0_x64-setup.exe`).
-2. Double-click the installer. It installs for your user account with **no administrator prompt**, adds a **ContextHUD** Start menu shortcut so Windows Search finds it, and launches into the system tray.
-3. Open T3 Code Desktop — the HUD bar attaches above each visible composer automatically. To uninstall anytime, remove **ContextHUD** from **Windows Settings -> Apps**.
+*Note: Releases are free, open-source, and currently unsigned (no paid Microsoft or Apple signing certificates). Windows and macOS will show a one-time unsigned app warning on first launch — or you can [build from source](#building-from-source) in a few commands below.*
 
-**Windows SmartScreen & build verification:** Because new open-source releases are unsigned, Windows SmartScreen may show *"Windows protected your PC"* on first run — click **More info -> Run anyway**. Every release asset is compiled by GitHub Actions from the tagged source with a signed build provenance attestation and `SHA256SUMS.txt`:
+### Windows 10 / 11
+
+1. Download **`ContextHUD_<version>_x64-setup.exe`** (for example, `ContextHUD_0.3.1_x64-setup.exe`) from the [latest release](https://github.com/Fireyize/ContextHUD/releases/latest).
+2. Double-click the installer. If Windows SmartScreen shows *"Windows protected your PC"*, click **More info -> Run anyway**. It installs for your user account with **no administrator prompt**, adds a **ContextHUD** Start menu shortcut, and launches into the system tray.
+3. Open T3 Code Desktop — the HUD bar attaches above each visible composer automatically.
+4. **Clean uninstall:** Remove **ContextHUD** from **Windows Settings -> Apps** (or right-click it in the Start menu -> **Uninstall**). The uninstaller removes the app, its startup entries, `settings.json` (and the config folder if empty), and its WebView2 cache folder cleanly while keeping T3 Code untouched.
+
+### macOS 12+ (Apple Silicon & Intel)
+
+1. Download the `.dmg` for your Mac from the [latest release](https://github.com/Fireyize/ContextHUD/releases/latest):
+   - **Apple Silicon (M1 / M2 / M3 / M4):** `ContextHUD_<version>_aarch64.dmg`
+   - **Intel Mac:** `ContextHUD_<version>_x64.dmg`
+2. Drag **ContextHUD.app** into `/Applications`. Because the app is unsigned, clear the quarantine flag once before launching:
+   ```sh
+   xattr -cr /Applications/ContextHUD.app
+   ```
+3. Launch **ContextHUD** (it runs quietly in the menu bar with no Dock icon) and grant one-time **Accessibility** permission in **System Settings -> Privacy & Security -> Accessibility** so it can read T3 Code's composer bounds passively.
+4. **Uninstall:** Quit ContextHUD from the menu bar, move **ContextHUD.app** to the Trash, and optionally remove `~/Library/Application Support/ContextHUD`.
+
+### Verify Build Provenance
+
+Every release installer is compiled directly by GitHub Actions from the tagged public commit with a signed build provenance attestation and `SHA256SUMS.txt`:
 
 ```sh
-gh attestation verify ContextHUD_0.3.0_x64-setup.exe --repo Fireyize/ContextHUD
+gh attestation verify ContextHUD_0.3.1_x64-setup.exe --repo Fireyize/ContextHUD
 ```
 
 ## Features
 
-- **Zero-patching standalone architecture.** Runs as a separate native desktop overlay using Windows UI Automation, never touching T3 Code's `app.asar` and surviving every T3 Code update.
+- **Zero-patching standalone architecture.** Runs as a separate native desktop overlay using Windows UI Automation and macOS Accessibility, never touching T3 Code's `app.asar` and surviving every T3 Code update.
 - **Auto-compact aware context bar.** Reads compaction thresholds from Claude settings/environment variables and Codex config so 100% on the bar reflects when compaction actually triggers, with optional custom caps (`200k`, `400k`, `500k`, `1M`, or shorthand like `180k` / `1.5M`).
 - **Smart Cache warmth and timer.** Reads exact 5-minute and 1-hour ephemeral cache TTLs from Claude transcripts and learns empirical cache windows for Codex and Antigravity, shown as a warm, warming, cooling, or cold pill or bar.
 - **Live subagents breakdown.** Tracks active and completed subagents across Claude, Codex, Antigravity, and OpenCode—including across mid-thread provider switches—with expandable uncached, cached, cache-create, and output token counts.
-- **Native split-pane tracking and zero-jump popovers.** Tracks every visible composer simultaneously in T3 Code split view with per-monitor DPI scaling and strict relative z-ordering, opening details and settings in separate popovers without shifting or clipping the bar.
-- **Non-activating system tray and auto-sleep.** Drops to near-zero CPU when T3 Code is closed and provides Pause/Resume (with a grey paused tray icon), Launch at Startup, and passive update checks from a custom dark tray menu.
+- **Native split-pane tracking and zero-jump popovers.** Tracks every visible composer simultaneously in T3 Code split view with per-monitor DPI / Retina scaling and strict relative z-ordering, opening details and settings in separate popovers without shifting or clipping the bar.
+- **Non-activating system tray / menu bar and auto-sleep.** Drops to near-zero CPU when T3 Code is closed and provides Pause/Resume (with a grey paused tray icon), Launch at Startup, and passive update checks from a custom dark popup menu.
 - **Resets cleanly on `/clear` and compaction.** Clears stale occupancy immediately after conversation resets while preserving cumulative thread token totals across the session.
 
 ## Zero patching, privacy & tradeoffs
 
 - **No T3 Code files modified:** ContextHUD never edits `app.asar`, never injects code into T3 Code, and never asks for administrator privileges.
-- **Strictly read-only telemetry:** Reads T3 Code's local `statev2.sqlite` database and local provider transcripts (Claude, Codex, Antigravity, OpenCode) strictly read-only, and observes composer positions passively via Windows UI Automation.
-- **Minimal local storage:** Writes only its own small `settings.json` inside `%APPDATA%\ContextHUD`.
+- **Strictly read-only telemetry:** Reads T3 Code's local `statev2.sqlite` database and local provider transcripts (Claude, Codex, Antigravity, OpenCode) strictly read-only, and observes composer positions passively via OS Accessibility APIs.
+- **Minimal local storage:** Writes only its own small `settings.json` inside `%APPDATA%\ContextHUD` (Windows) or `~/Library/Application Support/ContextHUD` (macOS).
 - **No provider quota polling:** Never calls or polls private provider usage or limits endpoints. Passive update checks read only ContextHUD's public GitHub Releases and never download or install updates automatically.
 - **Platform & current tradeoffs:**
-  - **Windows 10 / 11** is supported in `v0.3.0`; macOS support is planned next.
+  - **Windows 10 / 11** and **macOS 12+** (Apple Silicon & Intel) are supported; Linux support is planned next.
+  - macOS requires a one-time Accessibility permission grant (the same permission used by tools like Rectangle or Raycast); Windows requires no permission prompt.
   - Clicking the optional `/compact` button copies `/compact` to your clipboard instead of modifying T3 Code's DOM.
   - Linked remote threads display only the telemetry T3 Code caches locally in SQLite.
 
+## Building from source
+
 <details>
-<summary>Building from source</summary>
+<summary>Clone and build locally (Windows or macOS)</summary>
 
 Requires **Rust** (`1.100+`), **Node.js** (`22+`), and **pnpm**.
 
@@ -71,16 +94,20 @@ pnpm --dir apps/desktop run build
 cargo build -p contexthud-desktop --release --features custom-protocol
 ```
 
-To build the Windows NSIS installer locally:
+To build a native installer locally:
 
 ```bash
+# Windows
 pnpm --dir apps/desktop exec tauri build --bundles nsis
+
+# macOS
+pnpm --dir apps/desktop exec tauri build --bundles dmg
 ```
 
 </details>
 
 ## Status
 
-`v0.3.0` is the first standalone Rust + Tauri v2 release on Windows 10 / 11, with macOS support planned next. See [CHANGELOG.md](CHANGELOG.md) or [GitHub Releases](https://github.com/Fireyize/ContextHUD/releases) for release history. ContextHUD is an independent, unofficial add-on and is not affiliated with or endorsed by Ping Labs / T3 Tools.
+`v0.3.1` runs natively on Windows 10 / 11 and macOS 12+ (Apple Silicon and Intel). See [CHANGELOG.md](CHANGELOG.md) or [GitHub Releases](https://github.com/Fireyize/ContextHUD/releases) for release history. ContextHUD is an independent, unofficial add-on and is not affiliated with or endorsed by Ping Labs / T3 Tools.
 
 See [NOTICE](NOTICE) for third-party acknowledgements and [LICENSE](LICENSE) for MIT license terms.

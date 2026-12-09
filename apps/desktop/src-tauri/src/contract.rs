@@ -76,10 +76,12 @@ impl PopoverStatePayload {
 /// Live tray popup menu state shared between Rust and the custom `tray-menu` window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct TrayMenuState {
     pub attached: bool,
     pub paused: bool,
     pub autostart_enabled: bool,
+    pub accessibility_trusted: bool,
     pub version: String,
     pub update_status: UpdateStatus,
 }

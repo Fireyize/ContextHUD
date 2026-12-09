@@ -214,6 +214,11 @@ fn quit_app(app: AppHandle) {
 }
 
 #[tauri::command]
+fn open_accessibility_settings() -> Result<(), String> {
+    contexthud_tracker::open_accessibility_settings()
+}
+
+#[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 fn copy_to_clipboard(text: String) -> Result<(), String> {
     write_system_clipboard(&text)
@@ -352,6 +357,9 @@ pub fn run() {
         .manage(telemetry_wake)
         .manage(shutdown)
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             let handle = app.handle().clone();
             overlay::prewarm(&handle)?;
             tray::setup(&handle)?;
@@ -397,6 +405,7 @@ pub fn run() {
             hide_tray_menu,
             set_tray_menu_size,
             quit_app,
+            open_accessibility_settings,
             copy_to_clipboard,
             open_external_url,
         ])

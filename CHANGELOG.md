@@ -2,6 +2,11 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-09
+
+- Added macOS 12+ support with Apple Silicon (`aarch64`) and Intel (`x64`) `.dmg` installers, native Accessibility + AppKit composer tracking (including `AXManualAccessibility` wake-up and Retina multi-monitor alignment), menu bar utility mode (no Dock icon), and an inline Accessibility permission shortcut in the menu bar popup when permission is needed.
+- Added a clean Windows uninstaller hook that removes ContextHUD's startup entries, `settings.json` (removing the config folder only if empty), and WebView2 cache subfolder on full uninstall while preserving preferences during upgrades.
+
 ## [0.3.0] - 2026-12-09
 
 - Rebuilt ContextHUD as a standalone Rust + Tauri v2 desktop overlay with zero T3 Code patching: it never modifies `app.asar` and survives every T3 Code update.

@@ -6,44 +6,23 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+*"
 
 permissions:
-  contents: write
-  # Signed build provenance: lets anyone check that a release file was built here from the tagged commit.
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
+  verify:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: "10.33.0"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: pnpm
-          cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Verify tag matches workspace and desktop versions
+      - name: Verify tag matches workspace versions and changelog
         run: |
-          @'
+          node - <<'EOF'
           const fs = require("node:fs");
 
           const tagName = process.env.GITHUB_REF_NAME || "";
@@ -75,8 +54,59 @@ jobs:
             process.exit(1);
           }
 
-          console.log(`Verified version ${tagVersion} across tag, Cargo.toml, package.json, tauri.conf.json, and contract.ts.`);
-          '@ | node -
+          const changelog = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n");
+          const lines = changelog.split("\n");
+          const headingPrefix = `## [${tagVersion}]`;
+          const startIdx = lines.findIndex(
+            (line) => line === headingPrefix || line.startsWith(`${headingPrefix} `)
+          );
+          let rawNotes = "";
+          if (startIdx !== -1) {
+            let endIdx = lines.length;
+            for (let i = startIdx + 1; i < lines.length; i += 1) {
+              if (lines[i].startsWith("## [")) {
+                endIdx = i;
+                break;
+              }
+            }
+            rawNotes = lines.slice(startIdx + 1, endIdx).join("\n").trim();
+          }
+          if (!rawNotes) {
+            throw new Error(`CHANGELOG.md is missing a non-empty "## [${tagVersion}]" section.`);
+          }
+
+          console.log(`Verified version ${tagVersion} across tag, manifests, and CHANGELOG.md.`);
+          EOF
+
+  build-windows:
+    needs: verify
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "10.33.0"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
 
       - name: Install desktop dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
@@ -102,9 +132,181 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-      - name: Stage release assets, release notes, latest.json, and checksums
+      - name: Collect Windows installer assets
         run: |
           @'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const nsisDirs = [
+            path.join("target", "release", "bundle", "nsis"),
+            path.join("apps", "desktop", "src-tauri", "target", "release", "bundle", "nsis"),
+          ];
+          const nsisDir = nsisDirs.find((dir) => fs.existsSync(dir));
+          if (!nsisDir) {
+            throw new Error(`No NSIS bundle directory found in: ${nsisDirs.join(", ")}`);
+          }
+
+          const entries = fs.readdirSync(nsisDir).filter((name) =>
+            name.endsWith("-setup.exe") ||
+            name.endsWith("-setup.exe.sig") ||
+            name.endsWith(".nsis.zip") ||
+            name.endsWith(".nsis.zip.sig")
+          );
+          if (!entries.some((name) => name.endsWith("-setup.exe"))) {
+            throw new Error(`No *-setup.exe installer found in ${nsisDir}`);
+          }
+
+          const outDir = "dist-windows";
+          fs.rmSync(outDir, { recursive: true, force: true });
+          fs.mkdirSync(outDir, { recursive: true });
+          for (const file of entries.sort()) {
+            fs.copyFileSync(path.join(nsisDir, file), path.join(outDir, file));
+          }
+          console.log(`Collected Windows assets: ${fs.readdirSync(outDir).join(", ")}`);
+          '@ | node -
+
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-windows/*
+          if-no-files-found: error
+
+  build-macos:
+    needs: verify
+    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            run_tests: false
+          - target: x86_64-apple-darwin
+            run_tests: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "10.33.0"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.target }}
+
+      - name: Install desktop dependencies
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Typecheck desktop UI
+        run: pnpm --dir apps/desktop run typecheck
+
+      - name: Build desktop UI
+        run: pnpm --dir apps/desktop run build
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (${{ matrix.target }})
+        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
+
+      - name: Run workspace tests
+        if: matrix.run_tests
+        run: cargo test --workspace
+
+      - name: Build macOS DMG (${{ matrix.target }})
+        run: pnpm --dir apps/desktop exec tauri build --bundles dmg --target ${{ matrix.target }}
+        env:
+          CI: "true"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Collect macOS installer assets
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const target = process.env.BUILD_TARGET;
+          const dmgDirs = [
+            path.join("target", target, "release", "bundle", "dmg"),
+            path.join("apps", "desktop", "src-tauri", "target", target, "release", "bundle", "dmg"),
+          ];
+          const dmgDir = dmgDirs.find((dir) => fs.existsSync(dir));
+          if (!dmgDir) {
+            throw new Error(`No DMG bundle directory found in: ${dmgDirs.join(", ")}`);
+          }
+
+          const entries = fs.readdirSync(dmgDir).filter((name) =>
+            name.endsWith(".dmg") || name.endsWith(".dmg.sig")
+          );
+          if (!entries.some((name) => name.endsWith(".dmg"))) {
+            throw new Error(`No *.dmg installer found in ${dmgDir}`);
+          }
+
+          const outDir = "dist-macos";
+          fs.rmSync(outDir, { recursive: true, force: true });
+          fs.mkdirSync(outDir, { recursive: true });
+          for (const file of entries.sort()) {
+            fs.copyFileSync(path.join(dmgDir, file), path.join(outDir, file));
+          }
+          console.log(`Collected macOS (${target}) assets: ${fs.readdirSync(outDir).join(", ")}`);
+          EOF
+
+      - name: Upload macOS assets (${{ matrix.target }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.target }}
+          path: dist-macos/*
+          if-no-files-found: error
+
+  publish:
+    needs:
+      - build-windows
+      - build-macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Signed build provenance: lets anyone check that a release file was built here from the tagged commit.
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download built release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: downloaded-assets
+          merge-multiple: true
+
+      - name: Stage release assets, release notes, latest.json, and checksums
+        run: |
+          node - <<'EOF'
           const crypto = require("node:crypto");
           const fs = require("node:fs");
           const path = require("node:path");
@@ -134,23 +336,21 @@ jobs:
             throw new Error(`CHANGELOG.md is missing a non-empty "## [${version}]" section.`);
           }
 
-          const nsisDirs = [
-            path.join("target", "release", "bundle", "nsis"),
-            path.join("apps", "desktop", "src-tauri", "target", "release", "bundle", "nsis"),
-          ];
-          const nsisDir = nsisDirs.find((dir) => fs.existsSync(dir));
-          if (!nsisDir) {
-            throw new Error(`No NSIS bundle directory found in: ${nsisDirs.join(", ")}`);
-          }
+          const downloadedDir = "downloaded-assets";
+          const entries = fs.readdirSync(downloadedDir).sort();
+          const winInstaller = entries.find((name) => name.endsWith("-setup.exe"));
+          const macArmDmg = entries.find((name) => name.endsWith(".dmg") && /aarch64|arm64/i.test(name));
+          const macIntelDmg = entries.find((name) => name.endsWith(".dmg") && /x64|x86_64/i.test(name));
 
-          const entries = fs.readdirSync(nsisDir).filter((name) =>
-            name.endsWith("-setup.exe") || name.endsWith("-setup.exe.sig") || name.endsWith(".nsis.zip") || name.endsWith(".nsis.zip.sig")
-          );
-          const installers = entries.filter((name) => name.endsWith("-setup.exe"));
-          if (installers.length === 0) {
-            throw new Error(`No *-setup.exe installer found in ${nsisDir}`);
+          if (!winInstaller) {
+            throw new Error(`Missing Windows *-setup.exe in downloaded assets: ${entries.join(", ")}`);
           }
-          const primaryInstaller = installers.sort()[0];
+          if (!macArmDmg) {
+            throw new Error(`Missing macOS Apple Silicon .dmg in downloaded assets: ${entries.join(", ")}`);
+          }
+          if (!macIntelDmg) {
+            throw new Error(`Missing macOS Intel .dmg in downloaded assets: ${entries.join(", ")}`);
+          }
 
           const assetsDir = "release-assets";
           const metaDir = "release-meta";
@@ -159,8 +359,8 @@ jobs:
           fs.mkdirSync(assetsDir, { recursive: true });
           fs.mkdirSync(metaDir, { recursive: true });
 
-          for (const file of entries.sort()) {
-            fs.copyFileSync(path.join(nsisDir, file), path.join(assetsDir, file));
+          for (const file of entries) {
+            fs.copyFileSync(path.join(downloadedDir, file), path.join(assetsDir, file));
           }
 
           const releaseUrl = `https://github.com/${repo}/releases/tag/${tagName}`;
@@ -193,7 +393,20 @@ jobs:
           const releaseNotes = [
             "### Download (Windows 10 / 11)",
             "",
-            `Download **${primaryInstaller}** below and run it to install ContextHUD for your user account (no administrator prompt required).`,
+            `Download **${winInstaller}** below and run it to install ContextHUD for your user account (no administrator prompt required).`,
+            "",
+            "### Download (macOS 12+)",
+            "",
+            `- **Apple Silicon (M1 / M2 / M3 / M4):** **${macArmDmg}**`,
+            `- **Intel Mac:** **${macIntelDmg}**`,
+            "",
+            "Drag **ContextHUD.app** to `/Applications`. Because ContextHUD is open-source and unsigned (no paid Apple Developer certificate), macOS Gatekeeper may block or report the app as damaged on first launch. Clear the quarantine flag once after copying to `/Applications`:",
+            "",
+            "```sh",
+            "xattr -cr /Applications/ContextHUD.app",
+            "```",
+            "",
+            "On first launch, grant one-time **Accessibility** access in **System Settings -> Privacy & Security -> Accessibility** so ContextHUD can read T3 Code's composer bounds passively without modifying T3 Code.",
             "",
             "### What's New",
             "",
@@ -204,7 +417,9 @@ jobs:
             "Every release asset is built by GitHub Actions from this tagged commit with a signed build provenance attestation:",
             "",
             "```sh",
-            `gh attestation verify ${primaryInstaller} --repo ${repo}`,
+            `gh attestation verify ${winInstaller} --repo ${repo}`,
+            `gh attestation verify ${macArmDmg} --repo ${repo}`,
+            `gh attestation verify ${macIntelDmg} --repo ${repo}`,
             "```",
             "",
             "SHA-256 digests for all assets are published in `SHA256SUMS.txt`.",
@@ -213,7 +428,7 @@ jobs:
           fs.writeFileSync(path.join(metaDir, "RELEASE_NOTES.md"), releaseNotes, "utf8");
 
           console.log(`Staged release assets: ${fs.readdirSync(assetsDir).join(", ")}`);
-          '@ | node -
+          EOF
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4

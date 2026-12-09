@@ -4,9 +4,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use contexthud_tracker::{
-    ScreenRect, configure_tray_popup_window, cursor_screen_pos, geometry::tray_popup_rect,
-    hide_overlay_window, monitor_work_area_and_dpi, read_pointer_and_escape_state,
-    show_tray_popup_window,
+    ScreenRect, accessibility_trusted, configure_tray_popup_window, cursor_screen_pos,
+    geometry::tray_popup_rect, hide_overlay_window, monitor_work_area_and_dpi,
+    read_pointer_and_escape_state, show_tray_popup_window,
 };
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
@@ -144,6 +144,7 @@ pub fn current_state(app: &AppHandle) -> TrayMenuState {
         attached: overlay_state.is_attached(),
         paused: overlay_state.is_paused(),
         autostart_enabled,
+        accessibility_trusted: accessibility_trusted(),
         version: CONTEXTHUD_VERSION.to_string(),
         update_status,
     }
@@ -155,7 +156,12 @@ pub fn refresh(app: &AppHandle) {
     let state = current_state(app);
     let desired_variant =
         TrayIconVariant::select(state.paused, state.update_status.has_pending_update());
-    let tooltip_text = format_tooltip(state.attached, state.paused, &state.update_status);
+    let tooltip_text = format_tooltip(
+        state.attached,
+        state.paused,
+        state.accessibility_trusted,
+        &state.update_status,
+    );
 
     let tray_state = app.state::<TrayState>();
     let mut guard = tray_state
@@ -442,6 +448,7 @@ fn spawn_tray_popup_window(app: &AppHandle) -> tauri::Result<u64> {
         .shadow(false)
         .skip_taskbar(true)
         .focusable(false)
+        .accept_first_mouse(true)
         .resizable(false)
         .always_on_top(true)
         .visible(false)
@@ -461,18 +468,29 @@ fn extract_hwnd(webview: &WebviewWindow) -> u64 {
     {
         webview.hwnd().map_or(0, |hwnd| hwnd.0 as usize as u64)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        webview.ns_window().map_or(0, |ptr| ptr as usize as u64)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = webview;
         0
     }
 }
 
-fn format_tooltip(attached: bool, paused: bool, update: &UpdateStatus) -> &'static str {
+fn format_tooltip(
+    attached: bool,
+    paused: bool,
+    accessibility_trusted: bool,
+    update: &UpdateStatus,
+) -> &'static str {
     if update.phase == "checking" {
         "ContextHUD — Checking for updates…"
     } else if paused {
         "ContextHUD — Paused"
+    } else if !accessibility_trusted {
+        "ContextHUD — Accessibility Needed"
     } else if update.has_pending_update() {
         "ContextHUD — Update Available"
     } else if attached {
@@ -516,19 +534,32 @@ mod tests {
             latest_version: Some("0.3.1".to_string()),
             ..UpdateStatus::idle()
         };
-        assert_eq!(format_tooltip(true, false, &idle), "ContextHUD — Attached");
-        assert_eq!(format_tooltip(false, false, &idle), "ContextHUD — Sleeping");
-        assert_eq!(format_tooltip(true, true, &idle), "ContextHUD — Paused");
         assert_eq!(
-            format_tooltip(true, false, &checking),
+            format_tooltip(true, false, true, &idle),
+            "ContextHUD — Attached"
+        );
+        assert_eq!(
+            format_tooltip(false, false, true, &idle),
+            "ContextHUD — Sleeping"
+        );
+        assert_eq!(
+            format_tooltip(true, true, true, &idle),
+            "ContextHUD — Paused"
+        );
+        assert_eq!(
+            format_tooltip(false, false, false, &idle),
+            "ContextHUD — Accessibility Needed"
+        );
+        assert_eq!(
+            format_tooltip(true, false, true, &checking),
             "ContextHUD — Checking for updates…"
         );
         assert_eq!(
-            format_tooltip(true, false, &available),
+            format_tooltip(true, false, true, &available),
             "ContextHUD — Update Available"
         );
         assert_eq!(
-            format_tooltip(true, true, &available),
+            format_tooltip(true, true, true, &available),
             "ContextHUD — Paused"
         );
     }

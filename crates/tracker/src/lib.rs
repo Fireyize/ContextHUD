@@ -1,10 +1,13 @@
 //! Cross-platform T3 Code window and composer tracking for `ContextHUD`.
 
 pub mod geometry;
+mod macos_helpers;
 pub mod model;
 pub mod parse;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(all(not(windows), not(target_os = "macos")))]
 mod stub;
 #[cfg(windows)]
 mod windows;
@@ -15,7 +18,9 @@ pub use model::{
     PointerAndEscapeState, ScreenRect, TrackedComposer, TrackedWindow, TrackingSnapshot,
 };
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub use macos::SingleInstanceGuard;
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub use stub::SingleInstanceGuard;
 #[cfg(windows)]
 pub use windows::SingleInstanceGuard;
@@ -37,9 +42,51 @@ pub fn default_tracker() -> Box<dyn Tracker> {
     {
         Box::new(windows::WindowsTracker::new())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::MacosTracker::new())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         Box::new(stub::StubTracker::new())
+    }
+}
+
+/// Returns `true` if OS accessibility tracking is permitted (always `true` on Windows/Linux;
+/// reflects `AXIsProcessTrusted()` on macOS).
+#[must_use]
+pub fn accessibility_trusted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::accessibility_trusted()
+    }
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        stub::accessibility_trusted()
+    }
+}
+
+/// Opens the platform's Accessibility permission settings pane (macOS System Settings ->
+/// Privacy & Security -> Accessibility; no-op on Windows/Linux).
+///
+/// # Errors
+/// Returns an error if launching the system settings app fails on macOS.
+pub fn open_accessibility_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_accessibility_settings()
+    }
+    #[cfg(windows)]
+    {
+        Ok(())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        stub::open_accessibility_settings()
     }
 }
 
@@ -47,7 +94,9 @@ pub fn default_tracker() -> Box<dyn Tracker> {
 pub fn configure_overlay_window(overlay_hwnd: u64) {
     #[cfg(windows)]
     windows::configure_overlay_window(overlay_hwnd);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    macos::configure_overlay_window(overlay_hwnd);
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     stub::configure_overlay_window(overlay_hwnd);
 }
 
@@ -55,7 +104,9 @@ pub fn configure_overlay_window(overlay_hwnd: u64) {
 pub fn set_overlay_focusable(overlay_hwnd: u64, focusable: bool) {
     #[cfg(windows)]
     windows::set_overlay_focusable(overlay_hwnd, focusable);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    macos::set_overlay_focusable(overlay_hwnd, focusable);
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     stub::set_overlay_focusable(overlay_hwnd, focusable);
 }
 
@@ -66,7 +117,11 @@ pub fn acquire_single_instance(name: &str) -> Option<SingleInstanceGuard> {
     {
         windows::acquire_single_instance(name)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::acquire_single_instance(name)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         stub::acquire_single_instance(name)
     }
@@ -76,7 +131,9 @@ pub fn acquire_single_instance(name: &str) -> Option<SingleInstanceGuard> {
 pub fn wake_tracker_thread() {
     #[cfg(windows)]
     windows::wake_tracker_thread();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    macos::wake_tracker_thread();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     stub::wake_tracker_thread();
 }
 
@@ -87,20 +144,28 @@ pub fn foreground_window_id() -> u64 {
     {
         windows::foreground_window_id()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::foreground_window_id()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         stub::foreground_window_id()
     }
 }
 
-/// Returns the current physical screen cursor coordinates if available.
+/// Returns the current screen cursor coordinates if available.
 #[must_use]
 pub fn cursor_screen_pos() -> Option<(i32, i32)> {
     #[cfg(windows)]
     {
         windows::cursor_screen_pos()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::cursor_screen_pos()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         stub::cursor_screen_pos()
     }
@@ -113,7 +178,11 @@ pub fn monitor_work_area_and_dpi(x: i32, y: i32) -> (ScreenRect, f64) {
     {
         windows::monitor_work_area_and_dpi(x, y)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::monitor_work_area_and_dpi(x, y)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         stub::monitor_work_area_and_dpi(x, y)
     }
@@ -126,7 +195,11 @@ pub fn read_pointer_and_escape_state() -> PointerAndEscapeState {
     {
         windows::read_pointer_and_escape_state()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::read_pointer_and_escape_state()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         stub::read_pointer_and_escape_state()
     }
@@ -136,20 +209,24 @@ pub fn read_pointer_and_escape_state() -> PointerAndEscapeState {
 pub fn configure_tray_popup_window(popup_hwnd: u64) {
     #[cfg(windows)]
     windows::configure_tray_popup_window(popup_hwnd);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    macos::configure_tray_popup_window(popup_hwnd);
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     stub::configure_tray_popup_window(popup_hwnd);
 }
 
-/// Positions and shows the custom tray popup window above the taskbar without stealing focus.
+/// Positions and shows the custom tray popup window without stealing focus.
 pub fn show_tray_popup_window(popup_hwnd: u64, rect: ScreenRect) {
     #[cfg(windows)]
     windows::show_tray_popup_window(popup_hwnd, rect);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    macos::show_tray_popup_window(popup_hwnd, rect);
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     stub::show_tray_popup_window(popup_hwnd, rect);
 }
 
-/// Places an overlay window at `rect` (physical screen pixels) and z-orders it relative to
-/// `target_hwnd` without stealing keyboard focus or using cross-process `GWLP_HWNDPARENT`.
+/// Places an overlay window at `rect` and z-orders it relative to `target_hwnd` without
+/// stealing keyboard focus.
 pub fn sync_overlay_window(
     overlay_hwnd: u64,
     target_hwnd: u64,
@@ -167,7 +244,16 @@ pub fn sync_overlay_window(
         promote_topmost,
         raise_above_siblings,
     );
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    macos::sync_overlay_window(
+        overlay_hwnd,
+        target_hwnd,
+        rect,
+        all_overlay_hwnds,
+        promote_topmost,
+        raise_above_siblings,
+    );
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     stub::sync_overlay_window(
         overlay_hwnd,
         target_hwnd,
@@ -182,6 +268,8 @@ pub fn sync_overlay_window(
 pub fn hide_overlay_window(overlay_hwnd: u64) {
     #[cfg(windows)]
     windows::hide_overlay_window(overlay_hwnd);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    macos::hide_overlay_window(overlay_hwnd);
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     stub::hide_overlay_window(overlay_hwnd);
 }
