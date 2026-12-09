@@ -55,8 +55,8 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
-  macos-crates:
-    runs-on: macos-latest
+  linux-crates:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
