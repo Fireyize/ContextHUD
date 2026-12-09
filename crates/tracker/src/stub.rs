@@ -13,6 +13,7 @@ use crate::{
 /// Placeholder single-instance guard on non-Windows targets.
 pub struct SingleInstanceGuard;
 
+#[allow(clippy::unnecessary_wraps)]
 pub fn acquire_single_instance(_name: &str) -> Option<SingleInstanceGuard> {
     Some(SingleInstanceGuard)
 }
