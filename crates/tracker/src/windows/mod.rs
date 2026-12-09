@@ -11,7 +11,9 @@ use crate::geometry::{snapshots_equivalent, sort_and_index_composers, translate_
 use crate::model::{ScreenRect, TrackedComposer, TrackedWindow, TrackingSnapshot};
 use crate::parse::parse_thread_title;
 
-pub use ffi::{configure_overlay_window, hide_overlay_window, sync_overlay_window};
+pub use ffi::{
+    configure_overlay_window, hide_overlay_window, set_overlay_focusable, sync_overlay_window,
+};
 
 const MIN_UIA_REFRESH_INTERVAL: Duration = Duration::from_millis(60);
 const WAKE_RETRY_INTERVAL: Duration = Duration::from_millis(2_000);

@@ -3,19 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ContextHUD v0.3 PoC</title>
+    <title>ContextHUD</title>
   </head>
   <body>
-    <main id="hud" class="hud" data-foreground="true">
-      <div class="hud-left">
-        <span class="dot" aria-hidden="true"></span>
-        <span class="brand">ContextHUD</span>
-        <span class="version">v0.3 PoC</span>
-        <span id="pane-badge" class="badge">Pane 1</span>
-      </div>
-      <div id="thread-title" class="title">Waiting for T3 Code composer…</div>
-      <div id="metrics" class="metrics">—</div>
-    </main>
+    <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

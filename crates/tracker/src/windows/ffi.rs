@@ -500,7 +500,10 @@ pub fn monitor_dpi_scale_for_point(x: i32, y: i32, fallback_hwnd_id: u64) -> f64
     1.0
 }
 
-/// Configures a Tauri overlay window as non-activating, skip-taskbar, click-through, and borderless.
+/// Configures a Tauri overlay window as non-activating, skip-taskbar, clickable, and borderless.
+///
+/// Drops `WS_EX_TRANSPARENT` so clicks reach the HUD bar and popovers while `WS_EX_NOACTIVATE`
+/// prevents stealing keyboard focus from T3 Code's composer.
 pub fn configure_overlay_window(overlay_hwnd_id: u64) {
     let hwnd = u64_to_hwnd(overlay_hwnd_id);
     // SAFETY: Updates extended styles and DWM corner preference on our own overlay HWND.
@@ -509,8 +512,8 @@ pub fn configure_overlay_window(overlay_hwnd_id: u64) {
             return;
         }
         let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let add = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT).0 as isize;
-        let remove = WS_EX_APPWINDOW.0 as isize;
+        let add = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW).0 as isize;
+        let remove = (WS_EX_APPWINDOW | WS_EX_TRANSPARENT).0 as isize;
         let next = (current | add) & !remove;
         if next != current {
             let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
@@ -522,6 +525,28 @@ pub fn configure_overlay_window(overlay_hwnd_id: u64) {
             (&raw const pref).cast(),
             size_of::<u32>() as u32,
         );
+    }
+}
+
+/// Toggles `WS_EX_NOACTIVATE` so an inline text input (e.g. custom token cap) can receive
+/// keyboard input while keeping the overlay non-activating during normal clicks.
+pub fn set_overlay_focusable(overlay_hwnd_id: u64, focusable: bool) {
+    let hwnd = u64_to_hwnd(overlay_hwnd_id);
+    // SAFETY: Updates WS_EX_NOACTIVATE on our own overlay HWND.
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return;
+        }
+        let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let flag = WS_EX_NOACTIVATE.0 as isize;
+        let next = if focusable {
+            current & !flag
+        } else {
+            current | flag
+        };
+        if next != current {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
     }
 }
 

@@ -37,6 +37,8 @@ impl Tracker for StubTracker {
 
 pub fn configure_overlay_window(_overlay_hwnd: u64) {}
 
+pub fn set_overlay_focusable(_overlay_hwnd: u64, _focusable: bool) {}
+
 pub fn sync_overlay_window(
     _overlay_hwnd: u64,
     _target_hwnd: u64,

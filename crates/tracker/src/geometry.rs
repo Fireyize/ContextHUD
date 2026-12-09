@@ -11,7 +11,10 @@ pub fn logical_to_physical(logical: f64, dpi_scale: f64) -> i32 {
     (logical * scale).round().max(1.0) as i32
 }
 
-/// Computes the physical screen rect for an overlay bar anchored directly above `card_rect`.
+/// Computes the physical screen rect for an overlay window anchored directly above `card_rect`.
+///
+/// The bottom edge stays anchored at `card_rect.y - gap`, so increasing `logical_height`
+/// (e.g. when a popover opens) grows the window strictly upward without covering the composer.
 #[must_use]
 pub fn overlay_rect_above(
     card_rect: ScreenRect,
@@ -20,19 +23,25 @@ pub fn overlay_rect_above(
     logical_height: f64,
     logical_gap: f64,
 ) -> ScreenRect {
-    let bar_height = logical_to_physical(logical_height, dpi_scale);
+    let desired_height = logical_to_physical(logical_height, dpi_scale);
     let gap = if logical_gap <= 0.0 {
         0
     } else {
         logical_to_physical(logical_gap, dpi_scale)
     };
-    let raw_y = card_rect.y.saturating_sub(bar_height).saturating_sub(gap);
-    let y = if window_rect.is_valid() {
-        raw_y.max(window_rect.y)
+    let bottom = card_rect.y.saturating_sub(gap);
+    let raw_y = bottom.saturating_sub(desired_height);
+    let (x, width, y, height) = if window_rect.is_valid() {
+        let clamped_x = card_rect.x.max(window_rect.x);
+        let clamped_right = card_rect.right().min(window_rect.right());
+        let clamped_w = clamped_right.saturating_sub(clamped_x).max(1);
+        let clamped_y = raw_y.max(window_rect.y);
+        let clamped_h = bottom.saturating_sub(clamped_y).max(1);
+        (clamped_x, clamped_w, clamped_y, clamped_h)
     } else {
-        raw_y
+        (card_rect.x, card_rect.width.max(1), raw_y, desired_height)
     };
-    ScreenRect::new(card_rect.x, y, card_rect.width.max(1), bar_height)
+    ScreenRect::new(x, y, width, height)
 }
 
 /// Sorts split-pane composers deterministically left-to-right (then top-to-bottom)
@@ -124,6 +133,18 @@ mod tests {
         let card = ScreenRect::new(400, 60, 720, 110);
         let bar = overlay_rect_above(card, window, 1.0, 28.0, 4.0);
         assert_eq!(bar.y, 50);
+        assert_eq!(bar.bottom(), 56);
+    }
+
+    #[test]
+    fn grows_expanded_overlay_strictly_upward_and_clamps_horizontally() {
+        let window = ScreenRect::new(100, 50, 1000, 900);
+        let card = ScreenRect::new(400, 700, 720, 110);
+        let compact = overlay_rect_above(card, window, 1.5, 38.0, 6.0);
+        let expanded = overlay_rect_above(card, window, 1.5, 420.0, 6.0);
+        assert_eq!(compact.bottom(), expanded.bottom());
+        assert!(expanded.y < compact.y);
+        assert_eq!(expanded.right(), window.right());
     }
 
     #[test]

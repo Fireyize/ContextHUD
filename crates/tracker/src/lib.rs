@@ -36,12 +36,20 @@ pub fn default_tracker() -> Box<dyn Tracker> {
     }
 }
 
-/// Applies non-activating, click-through, borderless overlay window styles.
+/// Applies non-activating, clickable, borderless overlay window styles.
 pub fn configure_overlay_window(overlay_hwnd: u64) {
     #[cfg(windows)]
     windows::configure_overlay_window(overlay_hwnd);
     #[cfg(not(windows))]
     stub::configure_overlay_window(overlay_hwnd);
+}
+
+/// Temporarily toggles whether an overlay window accepts keyboard activation.
+pub fn set_overlay_focusable(overlay_hwnd: u64, focusable: bool) {
+    #[cfg(windows)]
+    windows::set_overlay_focusable(overlay_hwnd, focusable);
+    #[cfg(not(windows))]
+    stub::set_overlay_focusable(overlay_hwnd, focusable);
 }
 
 /// Places an overlay window at `rect` (physical screen pixels) and z-orders it directly
