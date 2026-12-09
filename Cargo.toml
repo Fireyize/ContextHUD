@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/desktop/src-tauri"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+contexthud-tracker = { path = "crates/tracker" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

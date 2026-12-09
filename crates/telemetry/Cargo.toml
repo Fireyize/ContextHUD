@@ -1,0 +1,23 @@
+[package]
+name = "contexthud-telemetry"
+description = "Passive, read-only telemetry engine for ContextHUD (SQLite, transcripts, auto-compact, Smart Cache, thread matching, settings)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "7"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

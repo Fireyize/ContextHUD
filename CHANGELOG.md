@@ -2,6 +2,15 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-09
+
+- Rebuilt ContextHUD as a standalone Rust + Tauri v2 desktop overlay with zero T3 Code patching: it never modifies `app.asar` and survives every T3 Code update.
+- Added a per-user Windows NSIS installer (`ContextHUD_0.3.0_x64-setup.exe`) with no administrator prompt, automatic Start menu search entry, and standard uninstall via Windows Settings.
+- Added native split-pane HUD tracking via Windows UI Automation so every visible T3 Code composer gets its own synchronized context bar with DPI scaling and relative z-ordering.
+- Moved details and settings into separate zero-jump popovers so expanding breakdowns or changing display options never shifts or clips the bar.
+- Added a custom dark, non-activating system tray menu with live Attached / Sleeping / Paused status, a grey paused tray icon, Launch at Startup toggle, and quiet passive update checks.
+- Ported the strictly read-only SQLite and local transcript telemetry engine (Claude, Codex, Antigravity, OpenCode) to native Rust.
+
 ## [0.2.9] - 2026-12-06
 
 - Every release file now comes with a signed build provenance attestation from GitHub. Check that a file was built from the tagged source with `gh attestation verify <file> --repo Fireyize/ContextHUD`.

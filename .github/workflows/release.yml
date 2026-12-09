@@ -13,59 +13,217 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
+        with:
+          version: "10.33.0"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
-      - name: Verify tag matches package.json version
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify tag matches workspace and desktop versions
         run: |
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          PKG_VERSION="$(node -p "require('./package.json').version")"
-          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match package.json version $PKG_VERSION"
-            exit 1
-          fi
+          @'
+          const fs = require("node:fs");
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          const tagName = process.env.GITHUB_REF_NAME || "";
+          const tagVersion = tagName.replace(/^v/, "");
+          if (!tagVersion) {
+            throw new Error("GITHUB_REF_NAME is missing or empty");
+          }
 
-      - name: Typecheck and test
-        run: pnpm check
+          const cargoToml = fs.readFileSync("Cargo.toml", "utf8");
+          const workspaceSection = cargoToml.match(/\[workspace\.package\]([\s\S]*?)(?:\r?\n\[|$)/);
+          const cargoVersion = workspaceSection && workspaceSection[1].match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1];
+          const pkgVersion = JSON.parse(fs.readFileSync("apps/desktop/package.json", "utf8")).version;
+          const tauriVersion = JSON.parse(fs.readFileSync("apps/desktop/src-tauri/tauri.conf.json", "utf8")).version;
+          const contractTs = fs.readFileSync("apps/desktop/src/contract.ts", "utf8");
+          const contractVersion = contractTs.match(/export const CONTEXTHUD_VERSION\s*=\s*"([^"]+)"/)?.[1];
 
-      - name: Build and pack release assets
-        run: pnpm build && pnpm release:pack
+          const checks = [
+            ["Cargo.toml [workspace.package]", cargoVersion],
+            ["apps/desktop/package.json", pkgVersion],
+            ["apps/desktop/src-tauri/tauri.conf.json", tauriVersion],
+            ["apps/desktop/src/contract.ts", contractVersion],
+          ];
+
+          const mismatches = checks.filter(([, value]) => value !== tagVersion);
+          if (mismatches.length > 0) {
+            for (const [source, value] of mismatches) {
+              console.error(`Version mismatch: tag ${tagName} (${tagVersion}) != ${source} (${value ?? "missing"})`);
+            }
+            process.exit(1);
+          }
+
+          console.log(`Verified version ${tagVersion} across tag, Cargo.toml, package.json, tauri.conf.json, and contract.ts.`);
+          '@ | node -
+
+      - name: Install desktop dependencies
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Typecheck desktop UI
+        run: pnpm --dir apps/desktop run typecheck
+
+      - name: Build desktop UI
+        run: pnpm --dir apps/desktop run build
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build Windows NSIS installer
+        run: pnpm --dir apps/desktop exec tauri build --bundles nsis
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Stage release assets, release notes, latest.json, and checksums
+        run: |
+          @'
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const tagName = process.env.GITHUB_REF_NAME || "";
+          const version = tagName.replace(/^v/, "");
+          const repo = process.env.GITHUB_REPOSITORY || "Fireyize/ContextHUD";
+
+          const changelog = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n");
+          const lines = changelog.split("\n");
+          const headingPrefix = `## [${version}]`;
+          const startIdx = lines.findIndex(
+            (line) => line === headingPrefix || line.startsWith(`${headingPrefix} `)
+          );
+          let rawNotes = "";
+          if (startIdx !== -1) {
+            let endIdx = lines.length;
+            for (let i = startIdx + 1; i < lines.length; i += 1) {
+              if (lines[i].startsWith("## [")) {
+                endIdx = i;
+                break;
+              }
+            }
+            rawNotes = lines.slice(startIdx + 1, endIdx).join("\n").trim();
+          }
+          if (!rawNotes) {
+            throw new Error(`CHANGELOG.md is missing a non-empty "## [${version}]" section.`);
+          }
+
+          const nsisDirs = [
+            path.join("target", "release", "bundle", "nsis"),
+            path.join("apps", "desktop", "src-tauri", "target", "release", "bundle", "nsis"),
+          ];
+          const nsisDir = nsisDirs.find((dir) => fs.existsSync(dir));
+          if (!nsisDir) {
+            throw new Error(`No NSIS bundle directory found in: ${nsisDirs.join(", ")}`);
+          }
+
+          const entries = fs.readdirSync(nsisDir).filter((name) =>
+            name.endsWith("-setup.exe") || name.endsWith("-setup.exe.sig") || name.endsWith(".nsis.zip") || name.endsWith(".nsis.zip.sig")
+          );
+          const installers = entries.filter((name) => name.endsWith("-setup.exe"));
+          if (installers.length === 0) {
+            throw new Error(`No *-setup.exe installer found in ${nsisDir}`);
+          }
+          const primaryInstaller = installers.sort()[0];
+
+          const assetsDir = "release-assets";
+          const metaDir = "release-meta";
+          fs.rmSync(assetsDir, { recursive: true, force: true });
+          fs.rmSync(metaDir, { recursive: true, force: true });
+          fs.mkdirSync(assetsDir, { recursive: true });
+          fs.mkdirSync(metaDir, { recursive: true });
+
+          for (const file of entries.sort()) {
+            fs.copyFileSync(path.join(nsisDir, file), path.join(assetsDir, file));
+          }
+
+          const releaseUrl = `https://github.com/${repo}/releases/tag/${tagName}`;
+          const latestManifest = {
+            version,
+            notes: rawNotes,
+            pub_date: new Date().toISOString(),
+            url: releaseUrl,
+          };
+          fs.writeFileSync(
+            path.join(assetsDir, "latest.json"),
+            `${JSON.stringify(latestManifest, null, 2)}\n`,
+            "utf8"
+          );
+
+          const checksumFiles = fs.readdirSync(assetsDir).sort();
+          const checksumLines = checksumFiles.map((file) => {
+            const hash = crypto
+              .createHash("sha256")
+              .update(fs.readFileSync(path.join(assetsDir, file)))
+              .digest("hex");
+            return `${hash}  ${file}`;
+          });
+          fs.writeFileSync(
+            path.join(assetsDir, "SHA256SUMS.txt"),
+            `${checksumLines.join("\n")}\n`,
+            "utf8"
+          );
+
+          const releaseNotes = [
+            "### Download (Windows 10 / 11)",
+            "",
+            `Download **${primaryInstaller}** below and run it to install ContextHUD for your user account (no administrator prompt required).`,
+            "",
+            "### What's New",
+            "",
+            rawNotes,
+            "",
+            "### Verify Build Provenance",
+            "",
+            "Every release asset is built by GitHub Actions from this tagged commit with a signed build provenance attestation:",
+            "",
+            "```sh",
+            `gh attestation verify ${primaryInstaller} --repo ${repo}`,
+            "```",
+            "",
+            "SHA-256 digests for all assets are published in `SHA256SUMS.txt`.",
+            "",
+          ].join("\n");
+          fs.writeFileSync(path.join(metaDir, "RELEASE_NOTES.md"), releaseNotes, "utf8");
+
+          console.log(`Staged release assets: ${fs.readdirSync(assetsDir).join(", ")}`);
+          '@ | node -
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: |
-            dist/release/manifest.json
-            dist/release/SHA256SUMS.txt
-            dist/release/contexthud.mjs
-            dist/release/main.cjs
-            dist/release/preload.cjs
-            dist/release/ui.js
+          subject-path: release-assets/*
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          body_path: dist/release/RELEASE_NOTES.md
-          files: |
-            dist/release/manifest.json
-            dist/release/SHA256SUMS.txt
-            dist/release/contexthud.mjs
-            dist/release/main.cjs
-            dist/release/preload.cjs
-            dist/release/ui.js
+          body_path: release-meta/RELEASE_NOTES.md
+          files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

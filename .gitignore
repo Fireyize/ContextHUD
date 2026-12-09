@@ -3,6 +3,9 @@ node_modules/
 dist/
 coverage/
 *.tsbuildinfo
+/target/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
 
 # Local agent instructions & private notes
 AGENTS.md
@@ -11,6 +14,8 @@ TODO.md
 *.local.md
 .agents/
 .claude/
+readme-loop/
+repository-seo/
 assets/logo-archive/
 preview-github.html
 

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Allow overlay pane, popover, and tray popup windows to communicate with the desktop backend.",
+  "windows": ["overlay-*", "popover", "tray-menu"],
+  "permissions": ["core:default"]
+}
