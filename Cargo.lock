@@ -408,6 +408,7 @@ dependencies = [
 name = "contexthud-tracker"
 version = "0.3.0"
 dependencies = [
+ "libc",
  "serde",
  "windows",
 ]

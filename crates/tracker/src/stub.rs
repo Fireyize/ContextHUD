@@ -83,3 +83,12 @@ pub fn sync_overlay_window(
 }
 
 pub fn hide_overlay_window(_overlay_hwnd: u64) {}
+
+pub const fn accessibility_trusted() -> bool {
+    true
+}
+
+#[allow(clippy::unnecessary_wraps)]
+pub fn open_accessibility_settings() -> Result<(), String> {
+    Ok(())
+}

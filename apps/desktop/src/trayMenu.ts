@@ -12,7 +12,7 @@ import { escapeHtml } from "./hudShared.js";
 import { LUCIDE_ICONS } from "./icons.js";
 
 function statusVisual(state: TrayMenuState): {
-  readonly tone: "attached" | "paused" | "sleeping" | "checking" | "update";
+  readonly tone: "attached" | "paused" | "sleeping" | "checking" | "update" | "permission";
   readonly subtitle: string;
 } {
   if (state.updateStatus.phase === "checking") {
@@ -20,6 +20,9 @@ function statusVisual(state: TrayMenuState): {
   }
   if (state.paused) {
     return { tone: "paused", subtitle: "Overlay paused" };
+  }
+  if (!state.accessibilityTrusted) {
+    return { tone: "permission", subtitle: "Accessibility needed" };
   }
   if (
     (state.updateStatus.phase === "available" || state.updateStatus.phase === "staged") &&
@@ -95,6 +98,21 @@ function renderUpdateRow(status: UpdateStatus): string {
   `;
 }
 
+function renderAccessibilityRow(accessibilityTrusted: boolean): string {
+  if (accessibilityTrusted) {
+    return "";
+  }
+  return `
+    <button class="tray-item" type="button" role="menuitem" data-action="open-accessibility" data-tone="err">
+      <span class="tray-item-icon">${LUCIDE_ICONS.shieldAlert}</span>
+      <span class="tray-item-copy">
+        <span class="tray-item-label">Enable Accessibility</span>
+        <span class="tray-item-sub">Open System Settings to attach</span>
+      </span>
+    </button>
+  `;
+}
+
 function renderTrayCard(state: TrayMenuState): string {
   const status = statusVisual(state);
   const pauseIcon = state.paused ? LUCIDE_ICONS.play : LUCIDE_ICONS.pause;
@@ -116,6 +134,7 @@ function renderTrayCard(state: TrayMenuState): string {
       <div class="tray-divider"></div>
 
       <div class="tray-section">
+        ${renderAccessibilityRow(state.accessibilityTrusted)}
         <button class="tray-item" type="button" role="menuitem" data-action="toggle-pause" data-paused="${state.paused}">
           <span class="tray-item-icon">${pauseIcon}</span>
           <span class="tray-item-copy">
@@ -159,6 +178,7 @@ export async function mountTrayMenu(container: HTMLElement): Promise<void> {
     attached: false,
     paused: false,
     autostartEnabled: false,
+    accessibilityTrusted: true,
     version: CONTEXTHUD_VERSION,
     updateStatus: {
       phase: "idle",
@@ -238,6 +258,9 @@ export async function mountTrayMenu(container: HTMLElement): Promise<void> {
     } else if (action === "open-release") {
       const url = target.dataset["url"] ?? `${GITHUB_URL}/releases/latest`;
       void invoke("open_external_url", { url }).catch(() => {});
+      void invoke("hide_tray_menu").catch(() => {});
+    } else if (action === "open-accessibility") {
+      void invoke("open_accessibility_settings").catch(() => {});
       void invoke("hide_tray_menu").catch(() => {});
     } else if (action === "quit") {
       void invoke("quit_app").catch(() => {});

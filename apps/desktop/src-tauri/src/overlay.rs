@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use contexthud_telemetry::{ComposerMatchQuery, match_thread};
 use contexthud_tracker::{
-    ScreenRect, TrackingSnapshot, configure_overlay_window, foreground_window_id,
+    ScreenRect, TrackingSnapshot, accessibility_trusted, configure_overlay_window,
+    foreground_window_id,
     geometry::{PopoverAlign, overlay_rect_above, popover_rect_above},
     hide_overlay_window, read_pointer_and_escape_state, set_overlay_focusable, sync_overlay_window,
 };
@@ -81,6 +82,7 @@ pub struct OverlayState {
     paused: AtomicBool,
     attached: AtomicBool,
     last_t3_foreground: AtomicBool,
+    last_ax_trusted: AtomicBool,
 }
 
 impl OverlayState {
@@ -414,6 +416,10 @@ pub fn commit_popover_layout(
 /// Temporarily enables or disables keyboard activation on the standalone `popover` window
 /// (used only while editing the custom token cap input inside the Settings popover).
 pub fn set_popover_focusable(app: &AppHandle, focusable: bool) {
+    #[cfg(target_os = "macos")]
+    if let Some(webview) = app.get_webview_window(POPOVER_LABEL) {
+        let _ = webview.set_focusable(focusable);
+    }
     let state = app.state::<OverlayState>();
     let hwnd = state
         .popover
@@ -472,7 +478,9 @@ pub fn apply_snapshot(app: &AppHandle, snapshot: &TrackingSnapshot) {
     let is_attached =
         snapshot.window.as_ref().is_some_and(|w| w.visible) && !snapshot.composers.is_empty();
     let prev_attached = state.attached.swap(is_attached, Ordering::Relaxed);
-    if prev_attached != is_attached {
+    let ax_trusted = accessibility_trusted();
+    let prev_ax_trusted = state.last_ax_trusted.swap(ax_trusted, Ordering::Relaxed);
+    if prev_attached != is_attached || prev_ax_trusted != ax_trusted {
         tray::refresh(app);
     }
 
@@ -1185,6 +1193,7 @@ fn spawn_overlay_slot(app: &AppHandle, pane_index: usize) -> tauri::Result<Overl
         .shadow(false)
         .skip_taskbar(true)
         .focusable(false)
+        .accept_first_mouse(true)
         .resizable(false)
         .always_on_top(false)
         .visible(false)
@@ -1214,6 +1223,7 @@ fn spawn_popover_window(app: &AppHandle) -> tauri::Result<u64> {
         .shadow(false)
         .skip_taskbar(true)
         .focusable(false)
+        .accept_first_mouse(true)
         .resizable(false)
         .always_on_top(false)
         .visible(false)
@@ -1233,7 +1243,11 @@ fn extract_hwnd(webview: &WebviewWindow) -> u64 {
     {
         webview.hwnd().map_or(0, |hwnd| hwnd.0 as usize as u64)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        webview.ns_window().map_or(0, |ptr| ptr as usize as u64)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = webview;
         0

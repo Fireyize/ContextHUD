@@ -204,6 +204,7 @@ export interface TrayMenuState {
   readonly attached: boolean;
   readonly paused: boolean;
   readonly autostartEnabled: boolean;
+  readonly accessibilityTrusted: boolean;
   readonly version: string;
   readonly updateStatus: UpdateStatus;
 }
