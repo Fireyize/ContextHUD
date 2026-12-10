@@ -30,7 +30,8 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, HWINEVENTHOOK, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition,
     IUIAutomationTreeWalker, SetWinEventHook, TreeScope_Descendants,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_EditControlTypeId, UIA_NamePropertyId, UnhookWinEvent,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_NamePropertyId, UIA_WindowControlTypeId,
+    UnhookWinEvent,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -54,13 +55,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::model::{PointerAndEscapeState, ScreenRect};
-use crate::parse::{is_composer_class, is_t3_process};
+use crate::parse::{
+    is_centered_draft_composer, is_composer_class, is_draft_hero_overlay_class_name, is_t3_process,
+};
 
 const CHROMIUM_WINDOW_CLASS: &str = "Chrome_WidgetWin_1";
 const OBJID_CLIENT_LPARAM: isize = -4;
 const WAKE_TIMEOUT_MS: u32 = 500;
 const BASE_DPI: f64 = 96.0;
 const SINGLE_INSTANCE_WAIT_MS: u32 = 1_200;
+const MAX_COMPOSER_ANCESTORS: usize = 12;
 
 pub const EVENT_FLAG_WINDOW_MOVE: u32 = 1 << 0;
 pub const EVENT_FLAG_ZORDER: u32 = 1 << 1;
@@ -222,7 +226,12 @@ impl UiaClient {
         }
     }
 
-    pub fn query_composers(&self, hwnd_id: u64, window_rect: ScreenRect) -> Vec<RawComposer> {
+    pub fn query_composers(
+        &self,
+        hwnd_id: u64,
+        window_rect: ScreenRect,
+        window_title: &str,
+    ) -> Vec<RawComposer> {
         let hwnd = u64_to_hwnd(hwnd_id);
         let mut results = Vec::new();
         // SAFETY: Standard UIA3 COM calls against a validated window handle.
@@ -261,17 +270,45 @@ impl UiaClient {
 
                 let raw_name = element.CachedName().map_or_default(|s| s.to_string());
 
-                // P1 is the immediate ControlView parent card container around composer-tiptap.
-                let card_rect = self
-                    .control_walker
-                    .GetParentElement(&element)
-                    .ok()
-                    .and_then(|parent| parent.CurrentBoundingRectangle().ok())
-                    .map(rect_from_win32)
-                    .filter(|rect| {
-                        rect.width >= 80 && rect.height >= 20 && rect.intersects(window_rect)
-                    })
-                    .unwrap_or(input_rect);
+                // P1 is the immediate ControlView parent card container around composer-tiptap;
+                // walk further ancestors to exclude T3 Code's centered draft-hero / main-menu overlay.
+                let mut card_rect = input_rect;
+                let mut is_draft_hero = false;
+                let mut current = element;
+                for depth in 0..MAX_COMPOSER_ANCESTORS {
+                    let Ok(parent) = self.control_walker.GetParentElement(&current) else {
+                        break;
+                    };
+                    if let Ok(ct) = parent.CurrentControlType()
+                        && (ct == UIA_DocumentControlTypeId || ct == UIA_WindowControlTypeId)
+                    {
+                        break;
+                    }
+                    if depth == 0
+                        && let Ok(rect) = parent.CurrentBoundingRectangle()
+                    {
+                        let candidate = rect_from_win32(rect);
+                        if candidate.width >= 80
+                            && candidate.height >= 20
+                            && candidate.intersects(window_rect)
+                        {
+                            card_rect = candidate;
+                        }
+                    }
+                    if let Ok(parent_cls) = parent.CurrentClassName()
+                        && is_draft_hero_overlay_class_name(&parent_cls.to_string())
+                    {
+                        is_draft_hero = true;
+                        break;
+                    }
+                    current = parent;
+                }
+
+                if is_draft_hero
+                    || is_centered_draft_composer(&raw_name, window_title, card_rect, window_rect)
+                {
+                    continue;
+                }
 
                 let center_x = card_rect.x.saturating_add(card_rect.width / 2);
                 let center_y = card_rect.y.saturating_add(card_rect.height / 2);

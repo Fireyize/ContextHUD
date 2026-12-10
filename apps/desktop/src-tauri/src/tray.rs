@@ -18,6 +18,7 @@ use tauri_plugin_autostart::ManagerExt;
 use crate::contract::{CONTEXTHUD_VERSION, EVENT_TRAY_STATE, TrayMenuState, UpdateStatus};
 use crate::overlay::{self, OverlayState};
 use crate::updater::UpdateStore;
+use crate::welcome::WELCOME_LABEL;
 
 const TRAY_ID: &str = "contexthud-tray";
 pub const TRAY_MENU_LABEL: &str = "tray-menu";
@@ -181,6 +182,9 @@ pub fn refresh(app: &AppHandle) {
 
     if app.get_webview_window(TRAY_MENU_LABEL).is_some() {
         let _ = app.emit_to(TRAY_MENU_LABEL, EVENT_TRAY_STATE, &state);
+    }
+    if app.get_webview_window(WELCOME_LABEL).is_some() {
+        let _ = app.emit_to(WELCOME_LABEL, EVENT_TRAY_STATE, &state);
     }
 }
 
@@ -355,6 +359,9 @@ fn toggle_popup(app: &AppHandle, click_pos: (i32, i32)) {
 
     if app.get_webview_window(TRAY_MENU_LABEL).is_some() {
         let _ = app.emit_to(TRAY_MENU_LABEL, EVENT_TRAY_STATE, &state);
+    }
+    if app.get_webview_window(WELCOME_LABEL).is_some() {
+        let _ = app.emit_to(WELCOME_LABEL, EVENT_TRAY_STATE, &state);
     }
 
     if hwnd != 0 {

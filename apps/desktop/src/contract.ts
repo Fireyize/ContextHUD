@@ -1,4 +1,4 @@
-export const CONTEXTHUD_VERSION = "0.3.1";
+export const CONTEXTHUD_VERSION = "0.3.2";
 export const GITHUB_URL = "https://github.com/Fireyize/ContextHUD";
 
 export const EVENT_PANE_UPDATE = "contexthud:pane-update";
@@ -6,10 +6,11 @@ export const EVENT_SNAPSHOT_UPDATE = "contexthud:snapshot-update";
 export const EVENT_SETTINGS_UPDATE = "contexthud:settings-update";
 export const EVENT_UPDATE_STATUS = "contexthud:update-status";
 export const EVENT_POPOVER_STATE = "contexthud:popover-state";
+export const EVENT_SUB_DOCK_STATE = "contexthud:sub-dock-state";
 export const EVENT_TRAY_STATE = "contexthud:tray-state";
 
 export type PopoverMode = "none" | "details" | "settings";
-export type PopoverAlign = "cursor" | "end";
+export type PopoverAlign = "start" | "cursor" | "end";
 export type PopoverTrigger = "bar" | "cache" | "sub" | null;
 
 export type AgentRole = "parent" | "subagent";
@@ -179,6 +180,16 @@ export interface PanePayload {
   readonly windowY: number;
   readonly dpiScale: number;
   readonly foreground: boolean;
+  readonly cornerMaxWidth: number | null;
+  readonly sideDockActive: boolean;
+  readonly snapshot: ThreadSnapshot | null;
+}
+
+export interface SubDockStatePayload {
+  readonly visible: boolean;
+  readonly paneIndex: number;
+  readonly maxHeight: number;
+  readonly foreground: boolean;
   readonly snapshot: ThreadSnapshot | null;
 }
 
@@ -197,6 +208,7 @@ export interface PopoverStatePayload {
   readonly clickRatio: number;
   readonly maxHeight: number;
   readonly originCss: string;
+  readonly showSubagentsInline: boolean;
   readonly pane: PanePayload | null;
 }
 

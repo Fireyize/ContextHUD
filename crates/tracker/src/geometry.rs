@@ -4,6 +4,19 @@ const MIN_DPI_SCALE: f64 = 0.5;
 const MAX_DPI_SCALE: f64 = 6.0;
 const TRAY_POINTER_OFFSET_LOGICAL: f64 = 4.0;
 
+pub const CORNER_EDGE_LOGICAL: f64 = 14.0;
+pub const CORNER_TOP_INSET_LOGICAL: f64 = 44.0;
+pub const CORNER_COMPOSER_GAP_LOGICAL: f64 = 8.0;
+
+pub const SUB_DOCK_MIN_RIGHT_GUTTER_LOGICAL: f64 = 224.0;
+pub const SUB_DOCK_COMPOSER_GAP_LOGICAL: f64 = 14.0;
+pub const SUB_DOCK_EDGE_INSET_LOGICAL: f64 = 14.0;
+pub const SUB_DOCK_TOP_INSET_LOGICAL: f64 = 56.0;
+pub const SUB_DOCK_MIN_WIDTH_LOGICAL: f64 = 196.0;
+pub const SUB_DOCK_MAX_WIDTH_LOGICAL: f64 = 252.0;
+pub const SUB_DOCK_MIN_MAX_HEIGHT_LOGICAL: f64 = 180.0;
+pub const SUB_DOCK_MAX_HEIGHT_LOGICAL: f64 = 360.0;
+
 /// Converts a logical pixel dimension to physical screen pixels at `dpi_scale`.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
@@ -21,13 +34,62 @@ pub fn logical_to_physical_ceil(logical: f64, dpi_scale: f64) -> i32 {
     (logical * scale).ceil().max(1.0) as i32
 }
 
-/// Horizontal alignment rule for a separate popover window positioned above a HUD bar.
+/// Horizontal alignment rule for a separate popover window positioned above or below a HUD bar/pill.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PopoverAlign {
+    /// Left-align with `bar_rect.x`.
+    Start,
     /// Center horizontally around `ratio * bar_rect.width` (clamped inside bounds).
     Cursor(f64),
     /// Right-align with `bar_rect.right()`.
     End,
+}
+
+/// One of the four floating corner pill positions inside T3 Code's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CornerPosition {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl CornerPosition {
+    #[must_use]
+    pub const fn is_top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight)
+    }
+
+    #[must_use]
+    pub const fn is_bottom(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::BottomRight)
+    }
+
+    #[must_use]
+    pub const fn is_left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::BottomLeft)
+    }
+
+    #[must_use]
+    pub const fn is_right(self) -> bool {
+        matches!(self, Self::TopRight | Self::BottomRight)
+    }
+}
+
+/// Computed placement for a corner pill overlay window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CornerPillPlacement {
+    pub rect: ScreenRect,
+    /// True when a bottom-corner pill was lifted above a colliding composer card.
+    pub lifted: bool,
+}
+
+/// Computed placement and sizing limits for the floating right-margin subagent side dock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SubDockGeometry {
+    pub rect: ScreenRect,
+    pub logical_width: f64,
+    pub max_logical_height: f64,
 }
 
 /// Computes the physical screen rect for an overlay window anchored directly above `card_rect`.
@@ -113,6 +175,7 @@ pub fn popover_rect_above(
     };
 
     let raw_x = match align {
+        PopoverAlign::Start => bar_left,
         PopoverAlign::End => bar_right.saturating_sub(width),
         PopoverAlign::Cursor(ratio) => {
             let clamped_ratio = if ratio.is_finite() {
@@ -136,6 +199,277 @@ pub fn popover_rect_above(
     let height = bottom.saturating_sub(y).max(1);
 
     ScreenRect::new(x, y, width, height)
+}
+
+/// Computes the physical screen rect for the standalone popover window positioned cleanly
+/// below `bar_rect` (used for `top-left` and `top-right` corner pills).
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn popover_rect_below(
+    bar_rect: ScreenRect,
+    window_rect: ScreenRect,
+    dpi_scale: f64,
+    logical_width: f64,
+    logical_height: f64,
+    logical_gap: f64,
+    align: PopoverAlign,
+) -> ScreenRect {
+    let desired_w = logical_to_physical_ceil(logical_width, dpi_scale);
+    let desired_h = logical_to_physical_ceil(logical_height, dpi_scale);
+    let gap = if logical_gap <= 0.0 {
+        0
+    } else {
+        logical_to_physical_ceil(logical_gap, dpi_scale)
+    };
+    let inset = logical_to_physical_ceil(2.0, dpi_scale);
+
+    let (bound_left, bound_right, bound_bottom) = if window_rect.is_valid() {
+        (
+            window_rect.x.saturating_add(inset),
+            window_rect.right().saturating_sub(inset),
+            window_rect.bottom().saturating_sub(inset),
+        )
+    } else {
+        (
+            bar_rect.x,
+            bar_rect.right(),
+            bar_rect
+                .bottom()
+                .saturating_add(gap)
+                .saturating_add(desired_h),
+        )
+    };
+
+    let avail_w = bound_right.saturating_sub(bound_left).max(1);
+    let width = desired_w.min(avail_w).max(1);
+
+    let bar_left = bar_rect.x.saturating_add(inset).max(bound_left);
+    let bar_right = bar_rect.right().saturating_sub(inset).min(bound_right);
+    let (clamp_left, clamp_right) = if bar_right.saturating_sub(bar_left) >= width {
+        (bar_left, bar_right)
+    } else {
+        (bound_left, bound_right)
+    };
+
+    let raw_x = match align {
+        PopoverAlign::Start => bar_left,
+        PopoverAlign::End => bar_right.saturating_sub(width),
+        PopoverAlign::Cursor(ratio) => {
+            let clamped_ratio = if ratio.is_finite() {
+                ratio.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let anchor_offset = (f64::from(bar_rect.width.max(1)) * clamped_ratio).round() as i32;
+            bar_rect
+                .x
+                .saturating_add(anchor_offset)
+                .saturating_sub(width / 2)
+        }
+    };
+    let max_x = clamp_right.saturating_sub(width).max(clamp_left);
+    let x = raw_x.clamp(clamp_left, max_x);
+
+    let y = bar_rect.bottom().saturating_add(gap);
+    let height = desired_h.min(bound_bottom.saturating_sub(y).max(1)).max(1);
+
+    ScreenRect::new(x, y, width, height)
+}
+
+/// Computes the maximum logical width a corner pill can occupy at its resting corner
+/// without colliding with any bottom-band composer card or overflowing `window_rect`.
+#[must_use]
+pub fn corner_pill_available_width_logical(
+    corner: CornerPosition,
+    window_rect: ScreenRect,
+    composer_rects: &[ScreenRect],
+    dpi_scale: f64,
+    logical_height: f64,
+) -> Option<f64> {
+    if !window_rect.is_valid() {
+        return None;
+    }
+    let scale = dpi_scale.clamp(MIN_DPI_SCALE, MAX_DPI_SCALE);
+    let edge = logical_to_physical_ceil(CORNER_EDGE_LOGICAL, scale);
+    let min_x = window_rect.x.saturating_add(edge);
+    let max_right = window_rect.right().saturating_sub(edge);
+    let inner_w_px = max_right.saturating_sub(min_x).max(1);
+    let mut max_w_px = inner_w_px;
+
+    if corner.is_bottom() {
+        let pill_h = logical_to_physical_ceil(logical_height, scale);
+        let gap = logical_to_physical_ceil(CORNER_COMPOSER_GAP_LOGICAL, scale);
+        let rest_bottom = window_rect.bottom().saturating_sub(edge);
+        let rest_top = rest_bottom.saturating_sub(pill_h);
+
+        for c in composer_rects.iter().copied().filter(|r| r.is_valid()) {
+            let overlaps_y =
+                rest_top < c.bottom().saturating_add(gap) && rest_bottom > c.y.saturating_sub(gap);
+            if !overlaps_y {
+                continue;
+            }
+            if corner.is_right() {
+                if c.x.saturating_sub(gap) < max_right {
+                    let gutter = max_right
+                        .saturating_sub(c.right().saturating_add(gap))
+                        .max(0);
+                    max_w_px = max_w_px.min(gutter);
+                }
+            } else if c.right().saturating_add(gap) > min_x {
+                let gutter = c.x.saturating_sub(gap).saturating_sub(min_x).max(0);
+                max_w_px = max_w_px.min(gutter);
+            }
+        }
+    }
+
+    Some(f64::from(max_w_px) / scale)
+}
+
+/// Computes the physical screen rect for a floating corner pill inside `window_rect`.
+///
+/// Top corners stay inset by 44px logical from the top edge so they never cover T3 Code's
+/// title bar or window controls. Bottom corners sit 14px inset from the bottom edge and
+/// automatically lift above any colliding composer card if the squeezed pill still overlaps.
+#[must_use]
+pub fn corner_pill_rect(
+    corner: CornerPosition,
+    window_rect: ScreenRect,
+    composer_rects: &[ScreenRect],
+    dpi_scale: f64,
+    logical_width: f64,
+    logical_height: f64,
+) -> CornerPillPlacement {
+    let scale = dpi_scale.clamp(MIN_DPI_SCALE, MAX_DPI_SCALE);
+    let edge = logical_to_physical_ceil(CORNER_EDGE_LOGICAL, scale);
+    let top_inset = logical_to_physical_ceil(CORNER_TOP_INSET_LOGICAL, scale);
+    let gap = logical_to_physical_ceil(CORNER_COMPOSER_GAP_LOGICAL, scale);
+    let desired_w = logical_to_physical_ceil(logical_width, scale);
+    let desired_h = logical_to_physical_ceil(logical_height, scale);
+
+    if !window_rect.is_valid() {
+        return CornerPillPlacement {
+            rect: ScreenRect::new(0, 0, desired_w, desired_h),
+            lifted: false,
+        };
+    }
+
+    let min_x = window_rect.x.saturating_add(edge);
+    let max_right = window_rect.right().saturating_sub(edge);
+    let width = desired_w.min(max_right.saturating_sub(min_x).max(1)).max(1);
+    let x = if corner.is_left() {
+        min_x
+    } else {
+        max_right.saturating_sub(width).max(min_x)
+    };
+
+    let min_y = window_rect.y.saturating_add(top_inset);
+    let max_bottom = window_rect.bottom().saturating_sub(edge);
+    let height = desired_h
+        .min(max_bottom.saturating_sub(min_y).max(1))
+        .max(1);
+
+    if corner.is_top() {
+        return CornerPillPlacement {
+            rect: ScreenRect::new(x, min_y, width, height),
+            lifted: false,
+        };
+    }
+
+    let rest_y = max_bottom.saturating_sub(height).max(min_y);
+    let rest_rect = ScreenRect::new(x, rest_y, width, height);
+
+    let colliding_top = composer_rects
+        .iter()
+        .copied()
+        .filter(|c| c.is_valid())
+        .filter(|c| {
+            let overlaps_x = rest_rect.x < c.right().saturating_add(gap)
+                && rest_rect.right() > c.x.saturating_sub(gap);
+            let overlaps_y = rest_rect.y < c.bottom().saturating_add(gap)
+                && rest_rect.bottom() > c.y.saturating_sub(gap);
+            overlaps_x && overlaps_y
+        })
+        .map(|c| c.y)
+        .min();
+
+    if let Some(composer_top) = colliding_top {
+        let lifted_bottom = composer_top.saturating_sub(gap);
+        let lifted_y = lifted_bottom.saturating_sub(height).max(min_y);
+        let lifted_h = height
+            .min(lifted_bottom.saturating_sub(lifted_y).max(1))
+            .max(1);
+        CornerPillPlacement {
+            rect: ScreenRect::new(x, lifted_y, width, lifted_h),
+            lifted: true,
+        }
+    } else {
+        CornerPillPlacement {
+            rect: rest_rect,
+            lifted: false,
+        }
+    }
+}
+
+/// Computes the physical screen rect and sizing limits for the floating subagent side dock
+/// in the right chat margin beside `card_rect`.
+///
+/// Returns `None` when the right gutter between `card_rect.right()` and `pane_bounds.right()`
+/// is narrower than 224 logical px (matching v0.2.9).
+#[must_use]
+pub fn subagent_side_dock_rect(
+    card_rect: ScreenRect,
+    pane_bounds: ScreenRect,
+    dpi_scale: f64,
+    logical_height: f64,
+) -> Option<SubDockGeometry> {
+    if !card_rect.is_valid() || !pane_bounds.is_valid() {
+        return None;
+    }
+
+    let scale = dpi_scale.clamp(MIN_DPI_SCALE, MAX_DPI_SCALE);
+    let right_gutter_px = pane_bounds.right().saturating_sub(card_rect.right()).max(0);
+    let right_gutter_logical = f64::from(right_gutter_px) / scale;
+    if right_gutter_logical < SUB_DOCK_MIN_RIGHT_GUTTER_LOGICAL {
+        return None;
+    }
+
+    let logical_width = (right_gutter_logical
+        - (SUB_DOCK_COMPOSER_GAP_LOGICAL + SUB_DOCK_EDGE_INSET_LOGICAL))
+        .clamp(SUB_DOCK_MIN_WIDTH_LOGICAL, SUB_DOCK_MAX_WIDTH_LOGICAL);
+    let width = logical_to_physical_ceil(logical_width, scale);
+    let gap_x = logical_to_physical_ceil(SUB_DOCK_COMPOSER_GAP_LOGICAL, scale);
+    let edge_inset = logical_to_physical_ceil(SUB_DOCK_EDGE_INSET_LOGICAL, scale);
+    let top_inset = logical_to_physical_ceil(SUB_DOCK_TOP_INSET_LOGICAL, scale);
+
+    let max_right = pane_bounds.right().saturating_sub(edge_inset);
+    let x = card_rect
+        .right()
+        .saturating_add(gap_x)
+        .min(max_right.saturating_sub(width).max(pane_bounds.x));
+
+    let bottom = card_rect
+        .bottom()
+        .min(pane_bounds.bottom().saturating_sub(edge_inset));
+    let min_top = pane_bounds.y.saturating_add(top_inset);
+    let avail_h_logical = (f64::from(bottom.saturating_sub(min_top).max(1)) / scale).floor();
+    let max_logical_height =
+        avail_h_logical.clamp(SUB_DOCK_MIN_MAX_HEIGHT_LOGICAL, SUB_DOCK_MAX_HEIGHT_LOGICAL);
+
+    let desired_h_logical = if logical_height.is_finite() {
+        logical_height.clamp(36.0, max_logical_height)
+    } else {
+        SUB_DOCK_MIN_MAX_HEIGHT_LOGICAL
+    };
+    let height = logical_to_physical_ceil(desired_h_logical, scale)
+        .min(bottom.saturating_sub(pane_bounds.y).max(1))
+        .max(1);
+    let y = bottom.saturating_sub(height).max(pane_bounds.y);
+
+    Some(SubDockGeometry {
+        rect: ScreenRect::new(x, y, width, height),
+        logical_width,
+        max_logical_height,
+    })
 }
 
 /// Computes the physical screen rect for the custom dark tray popup menu anchored beside
@@ -272,9 +606,10 @@ fn composers_equivalent(a: &TrackedComposer, b: &TrackedComposer) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        PopoverAlign, logical_to_physical, logical_to_physical_ceil, overlay_rect_above,
-        popover_rect_above, snapshots_equivalent, sort_and_index_composers, translate_composers,
-        tray_popup_rect,
+        CornerPosition, PopoverAlign, corner_pill_available_width_logical, corner_pill_rect,
+        logical_to_physical, logical_to_physical_ceil, overlay_rect_above, popover_rect_above,
+        popover_rect_below, snapshots_equivalent, sort_and_index_composers,
+        subagent_side_dock_rect, translate_composers, tray_popup_rect,
     };
     use crate::model::{ScreenRect, TrackedComposer, TrackedWindow, TrackingSnapshot};
 
@@ -476,5 +811,238 @@ mod tests {
         assert_eq!(top_left.x, 400 + 4);
         assert_eq!(top_left.y, 20 + 4);
         assert!(!top_left.contains_point(400, 20));
+    }
+
+    #[test]
+    fn places_all_four_corner_pills_with_top_titlebar_inset_and_edge_margins() {
+        let window = ScreenRect::new(100, 50, 1400, 900);
+        // Composer centered cleanly away from all four corners.
+        let composer = ScreenRect::new(450, 780, 620, 100);
+
+        let top_left = corner_pill_rect(
+            CornerPosition::TopLeft,
+            window,
+            &[composer],
+            1.0,
+            260.0,
+            34.0,
+        );
+        assert!(!top_left.lifted);
+        assert_eq!(top_left.rect, ScreenRect::new(114, 94, 260, 34));
+
+        let top_right = corner_pill_rect(
+            CornerPosition::TopRight,
+            window,
+            &[composer],
+            1.0,
+            260.0,
+            34.0,
+        );
+        assert!(!top_right.lifted);
+        assert_eq!(
+            top_right.rect,
+            ScreenRect::new(1500 - 14 - 260, 94, 260, 34)
+        );
+
+        let bottom_left = corner_pill_rect(
+            CornerPosition::BottomLeft,
+            window,
+            &[composer],
+            1.0,
+            260.0,
+            34.0,
+        );
+        assert!(!bottom_left.lifted);
+        assert_eq!(
+            bottom_left.rect,
+            ScreenRect::new(114, 950 - 14 - 34, 260, 34)
+        );
+
+        let bottom_right = corner_pill_rect(
+            CornerPosition::BottomRight,
+            window,
+            &[composer],
+            1.0,
+            260.0,
+            34.0,
+        );
+        assert!(!bottom_right.lifted);
+        assert_eq!(
+            bottom_right.rect,
+            ScreenRect::new(1500 - 14 - 260, 950 - 14 - 34, 260, 34)
+        );
+    }
+
+    #[test]
+    fn lifts_bottom_corner_pill_above_colliding_composer_and_reports_squeeze_budget() {
+        let window = ScreenRect::new(0, 0, 960, 800);
+        // Composer leaves 160px to the right edge (minus 14px inset and 8px gap = 138px budget).
+        let composer = ScreenRect::new(120, 680, 680, 100);
+
+        let budget = corner_pill_available_width_logical(
+            CornerPosition::BottomRight,
+            window,
+            &[composer],
+            1.0,
+            34.0,
+        );
+        assert_eq!(budget, Some(138.0));
+
+        // Pill narrower than budget stays in the resting bottom-right corner.
+        let fits = corner_pill_rect(
+            CornerPosition::BottomRight,
+            window,
+            &[composer],
+            1.0,
+            130.0,
+            34.0,
+        );
+        assert!(!fits.lifted);
+        assert_eq!(fits.rect.bottom(), 800 - 14);
+
+        // Pill wider than budget lifts cleanly 8px above the composer top.
+        let collides = corner_pill_rect(
+            CornerPosition::BottomRight,
+            window,
+            &[composer],
+            1.0,
+            200.0,
+            34.0,
+        );
+        assert!(collides.lifted);
+        assert_eq!(collides.rect.bottom(), composer.y - 8);
+        assert_eq!(collides.rect.right(), window.right() - 14);
+
+        // Bottom-left collision lifts cleanly above the same composer.
+        let collides_left = corner_pill_rect(
+            CornerPosition::BottomLeft,
+            window,
+            &[composer],
+            1.0,
+            180.0,
+            34.0,
+        );
+        assert!(collides_left.lifted);
+        assert_eq!(collides_left.rect.bottom(), composer.y - 8);
+        assert_eq!(collides_left.rect.x, window.x + 14);
+    }
+
+    #[test]
+    fn positions_popovers_below_top_corners_and_above_bottom_corners_clamped_in_window() {
+        let window = ScreenRect::new(100, 50, 1200, 850);
+
+        let top_left_pill =
+            corner_pill_rect(CornerPosition::TopLeft, window, &[], 1.0, 220.0, 34.0).rect;
+        let top_left_pop = popover_rect_below(
+            top_left_pill,
+            window,
+            1.0,
+            348.0,
+            360.0,
+            8.0,
+            PopoverAlign::Start,
+        );
+        assert_eq!(top_left_pop.y, top_left_pill.bottom() + 8);
+        assert_eq!(top_left_pop.x, top_left_pill.x + 2);
+        assert!(top_left_pop.right() <= window.right() - 2);
+        assert!(top_left_pop.bottom() <= window.bottom() - 2);
+
+        let top_right_pill =
+            corner_pill_rect(CornerPosition::TopRight, window, &[], 1.0, 220.0, 34.0).rect;
+        let top_right_pop = popover_rect_below(
+            top_right_pill,
+            window,
+            1.0,
+            348.0,
+            360.0,
+            8.0,
+            PopoverAlign::End,
+        );
+        assert_eq!(top_right_pop.y, top_right_pill.bottom() + 8);
+        assert_eq!(top_right_pop.right(), top_right_pill.right() - 2);
+        assert!(top_right_pop.x >= window.x + 2);
+
+        let bottom_left_pill =
+            corner_pill_rect(CornerPosition::BottomLeft, window, &[], 1.0, 220.0, 34.0).rect;
+        let bottom_left_pop = popover_rect_above(
+            bottom_left_pill,
+            window,
+            1.0,
+            348.0,
+            360.0,
+            8.0,
+            PopoverAlign::Start,
+        );
+        assert_eq!(bottom_left_pop.bottom(), bottom_left_pill.y - 8);
+        assert_eq!(bottom_left_pop.x, bottom_left_pill.x + 2);
+        assert!(bottom_left_pop.y >= window.y + 2);
+
+        let bottom_right_pill =
+            corner_pill_rect(CornerPosition::BottomRight, window, &[], 1.0, 220.0, 34.0).rect;
+        let bottom_right_pop = popover_rect_above(
+            bottom_right_pill,
+            window,
+            1.0,
+            348.0,
+            360.0,
+            8.0,
+            PopoverAlign::End,
+        );
+        assert_eq!(bottom_right_pop.bottom(), bottom_right_pill.y - 8);
+        assert_eq!(bottom_right_pop.right(), bottom_right_pill.right() - 2);
+
+        // Short window clamps top-corner popover height cleanly inside bottom bound.
+        let short_window = ScreenRect::new(0, 0, 800, 300);
+        let top_pill =
+            corner_pill_rect(CornerPosition::TopLeft, short_window, &[], 1.0, 200.0, 34.0).rect;
+        let clamped_below = popover_rect_below(
+            top_pill,
+            short_window,
+            1.0,
+            348.0,
+            420.0,
+            8.0,
+            PopoverAlign::Start,
+        );
+        assert_eq!(clamped_below.y, top_pill.bottom() + 8);
+        assert_eq!(clamped_below.bottom(), short_window.bottom() - 2);
+    }
+
+    #[test]
+    fn places_subagent_side_dock_only_when_right_gutter_meets_224_logical_threshold() {
+        let window = ScreenRect::new(0, 0, 1400, 900);
+        // Right gutter = 1400 - 1100 = 300px logical (>= 224) -> dock width clamped to 252.
+        let wide_card = ScreenRect::new(380, 760, 720, 120);
+        let dock = subagent_side_dock_rect(wide_card, window, 1.0, 220.0)
+            .expect("dock should show when right gutter is 300px");
+        assert!((dock.logical_width - 252.0).abs() < 1e-6);
+        assert!((dock.max_logical_height - 360.0).abs() < 1e-6);
+        assert_eq!(dock.rect.x, wide_card.right() + 14);
+        assert_eq!(dock.rect.bottom(), wide_card.bottom());
+        assert_eq!(dock.rect.width, 252);
+        assert_eq!(dock.rect.height, 220);
+
+        // Narrower gutter = 224px exact -> dock width = 224 - 28 = 196.
+        let exact_card = ScreenRect::new(456, 760, 720, 120);
+        let exact_dock = subagent_side_dock_rect(exact_card, window, 1.0, 180.0)
+            .expect("dock should show at exact 224px threshold");
+        assert!((exact_dock.logical_width - 196.0).abs() < 1e-6);
+        assert_eq!(exact_dock.rect.right(), window.right() - 14);
+
+        // Right gutter = 223px (< 224) -> hidden.
+        let narrow_card = ScreenRect::new(457, 760, 720, 120);
+        assert!(subagent_side_dock_rect(narrow_card, window, 1.0, 180.0).is_none());
+
+        // High DPI (1.5x): physical gutter 330px = 220 logical px (< 224) -> hidden.
+        let hidpi_window = ScreenRect::new(0, 0, 2100, 1350);
+        let hidpi_narrow_card = ScreenRect::new(690, 1140, 1080, 180);
+        assert!(subagent_side_dock_rect(hidpi_narrow_card, hidpi_window, 1.5, 200.0).is_none());
+
+        // High DPI (1.5x): physical gutter 360px = 240 logical px (>= 224) -> visible.
+        let hidpi_wide_card = ScreenRect::new(660, 1140, 1080, 180);
+        let hidpi_dock = subagent_side_dock_rect(hidpi_wide_card, hidpi_window, 1.5, 200.0)
+            .expect("dock should show at 240 logical px gutter on 1.5x DPI");
+        assert!((hidpi_dock.logical_width - 212.0).abs() < 1e-6);
+        assert_eq!(hidpi_dock.rect.x, hidpi_wide_card.right() + 21);
     }
 }

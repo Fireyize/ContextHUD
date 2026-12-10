@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "welcome",
+  "description": "Allow the post-install finish card window to communicate with the backend and drag its frameless header.",
+  "windows": ["welcome"],
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
+}

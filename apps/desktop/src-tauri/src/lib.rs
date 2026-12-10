@@ -6,6 +6,7 @@ mod settings;
 mod telemetry;
 mod tray;
 mod updater;
+mod welcome;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -17,7 +18,8 @@ use std::thread;
 
 use contexthud_tracker::{acquire_single_instance, wake_tracker_thread};
 use contract::{
-    HudSettings, HudSettingsPatch, PanePayload, PopoverStatePayload, TrayMenuState, UpdateStatus,
+    HudSettings, HudSettingsPatch, PanePayload, PopoverStatePayload, SubDockStatePayload,
+    TrayMenuState, UpdateStatus,
 };
 use overlay::OverlayState;
 use settings::SettingsStore;
@@ -44,6 +46,7 @@ impl ShutdownCoordinator {
         self.tracker_stop.store(true, Ordering::Release);
         wake_tracker_thread();
         self.telemetry_wake.stop();
+        welcome::close(app);
         tray::teardown(app);
         overlay::shutdown(app);
     }
@@ -61,6 +64,39 @@ fn set_bar_height(app: AppHandle, pane_label: String, logical_height: f64) {
     let app_inner = app.clone();
     let _ = app.run_on_main_thread(move || {
         overlay::set_bar_height(&app_inner, &pane_label, logical_height);
+    });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn set_bar_size(app: AppHandle, pane_label: String, logical_width: f64, logical_height: f64) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        overlay::set_bar_size(&app_inner, &pane_label, logical_width, logical_height);
+    });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn get_sub_dock_state(app: AppHandle) -> SubDockStatePayload {
+    overlay::get_sub_dock_state(&app)
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn set_sub_dock_height(app: AppHandle, logical_height: f64) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        overlay::set_sub_dock_height(&app_inner, logical_height);
+    });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn release_popover_pin(app: AppHandle) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        overlay::release_popover_pin(&app_inner);
     });
 }
 
@@ -133,7 +169,13 @@ fn set_settings(
     store: State<'_, SettingsStore>,
     patch: HudSettingsPatch,
 ) -> HudSettings {
-    store.update(&app, &patch)
+    let next = store.update(&app, &patch);
+    let app_inner = app.clone();
+    let next_for_ui = next.clone();
+    let _ = app.run_on_main_thread(move || {
+        overlay::apply_settings(&app_inner, &next_for_ui);
+    });
+    next
 }
 
 #[tauri::command]
@@ -200,6 +242,24 @@ fn set_tray_menu_size(app: AppHandle, logical_width: f64, logical_height: f64) {
     let app_inner = app.clone();
     let _ = app.run_on_main_thread(move || {
         tray::set_popup_size(&app_inner, logical_width, logical_height);
+    });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn show_welcome_card(app: AppHandle, logical_width: f64, logical_height: f64) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        welcome::show(&app_inner, logical_width, logical_height);
+    });
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn close_welcome_card(app: AppHandle) {
+    let app_inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        welcome::close(&app_inner);
     });
 }
 
@@ -334,6 +394,10 @@ pub fn run() {
         return;
     };
 
+    let show_welcome = welcome::has_just_installed_flag(
+        std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()),
+    );
+
     let stop = Arc::new(AtomicBool::new(false));
     let stop_for_tracker = Arc::clone(&stop);
     let stop_for_updater = Arc::clone(&stop);
@@ -363,6 +427,9 @@ pub fn run() {
             let handle = app.handle().clone();
             overlay::prewarm(&handle)?;
             tray::setup(&handle)?;
+            if show_welcome {
+                welcome::spawn(&handle)?;
+            }
             telemetry::spawn_loop(handle.clone(), wake_for_setup)?;
             updater::spawn_startup_check(handle.clone(), Arc::clone(&stop_for_updater));
 
@@ -389,9 +456,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_pane_state,
             set_bar_height,
+            set_bar_size,
+            get_sub_dock_state,
+            set_sub_dock_height,
             open_or_toggle_popover,
             commit_popover_layout,
             close_popover,
+            release_popover_pin,
             set_popover_focusable,
             get_popover_state,
             get_settings,
@@ -404,6 +475,8 @@ pub fn run() {
             toggle_pause,
             hide_tray_menu,
             set_tray_menu_size,
+            show_welcome_card,
+            close_welcome_card,
             quit_app,
             open_accessibility_settings,
             copy_to_clipboard,

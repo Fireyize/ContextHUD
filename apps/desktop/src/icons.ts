@@ -50,3 +50,14 @@ export const LUCIDE_ICONS = {
   shieldAlert: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>`,
   checkboxCheck: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
 } as const;
+
+export function renderContextRing(percent: number | null, severity: string): string {
+  const radius = 5.5;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = percent === null ? 0 : Math.min(100, Math.max(0, percent));
+  const offset = circumference * (1 - clamped / 100);
+  return `<svg class="ring-svg" width="15" height="15" viewBox="0 0 15 15" aria-hidden="true">
+    <circle class="ring-track" cx="7.5" cy="7.5" r="${radius}" fill="none" stroke-width="1.8"/>
+    <circle class="ring-fill" data-severity="${severity}" cx="7.5" cy="7.5" r="${radius}" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 7.5 7.5)"/>
+  </svg>`;
+}

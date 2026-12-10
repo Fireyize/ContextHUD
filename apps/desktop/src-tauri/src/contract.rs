@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use contexthud_telemetry::{
-    HudSettings, OverlaySettings, SettingsPatch as HudSettingsPatch, ThreadSnapshot,
+    HudSettings, OverlayCorner, OverlaySettings, SettingsPatch as HudSettingsPatch, ThreadSnapshot,
 };
 
 pub const EVENT_PANE_UPDATE: &str = "contexthud:pane-update";
@@ -9,6 +9,7 @@ pub const EVENT_SNAPSHOT_UPDATE: &str = "contexthud:snapshot-update";
 pub const EVENT_SETTINGS_UPDATE: &str = "contexthud:settings-update";
 pub const EVENT_UPDATE_STATUS: &str = "contexthud:update-status";
 pub const EVENT_POPOVER_STATE: &str = "contexthud:popover-state";
+pub const EVENT_SUB_DOCK_STATE: &str = "contexthud:sub-dock-state";
 pub const EVENT_TRAY_STATE: &str = "contexthud:tray-state";
 
 pub const CONTEXTHUD_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -38,7 +39,33 @@ pub struct PanePayload {
     pub window_y: i32,
     pub dpi_scale: f64,
     pub foreground: bool,
+    pub corner_max_width: Option<f64>,
+    pub side_dock_active: bool,
     pub snapshot: Option<ThreadSnapshot>,
+}
+
+/// Floating right-margin subagent side dock state broadcast to the `sub-dock` window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubDockStatePayload {
+    pub visible: bool,
+    pub pane_index: usize,
+    pub max_height: f64,
+    pub foreground: bool,
+    pub snapshot: Option<ThreadSnapshot>,
+}
+
+impl SubDockStatePayload {
+    #[must_use]
+    pub const fn hidden() -> Self {
+        Self {
+            visible: false,
+            pane_index: 0,
+            max_height: 360.0,
+            foreground: false,
+            snapshot: None,
+        }
+    }
 }
 
 /// Popover state broadcast to the standalone `popover` window and bar windows.
@@ -53,6 +80,7 @@ pub struct PopoverStatePayload {
     pub click_ratio: f64,
     pub max_height: f64,
     pub origin_css: String,
+    pub show_subagents_inline: bool,
     pub pane: Option<PanePayload>,
 }
 
@@ -68,6 +96,7 @@ impl PopoverStatePayload {
             click_ratio: 1.0,
             max_height: 460.0,
             origin_css: "bottom right".to_string(),
+            show_subagents_inline: true,
             pane: None,
         }
     }

@@ -10,6 +10,7 @@ import {
   EVENT_UPDATE_STATUS,
   GITHUB_URL,
   type BarSize,
+  type OverlayCorner,
   type OverlaySettings,
   type PanePayload,
   type PopoverMode,
@@ -23,12 +24,14 @@ import {
   barEndRoundedKey,
   copyCompactToClipboard,
   formatCapInput,
+  isComposerCorner,
   parseCustomCapInput,
   PRESET_CAP_VALUES,
   renderDetailsPopover,
   renderSettingsPopover,
   renderUpdateJumpCue,
   renderUpdateSection,
+  sideDockSubLabel,
   syncCacheDom,
   updatePhaseToStatusMark,
 } from "./hudShared.js";
@@ -71,6 +74,8 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
   let popoverMode: PopoverMode = "none";
   let maxPopHeight = DEFAULT_MAX_POP_HEIGHT;
   let originCss = "bottom right";
+  let showSubagentsInline = true;
+  let settingsPinned = false;
   let completedOpen = false;
   let moreDisplayOpen = false;
   const expandedAgents = new Set<string>();
@@ -89,6 +94,7 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
   };
 
   const closePopover = (): void => {
+    settingsPinned = false;
     setFocusable(false);
     void invoke("close_popover").catch(() => {});
   };
@@ -224,6 +230,8 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
   };
 
   const renderPopover = (forceCommit = false): void => {
+    const popDir = originCss.startsWith("top") ? "down" : "up";
+    frame.dataset.popDir = popDir;
     root.style.setProperty("--t3t-max-pop-h", `${maxPopHeight}px`);
     root.style.setProperty("--t3t-pop-origin", originCss);
     root.setAttribute("data-bar-size", settings.barSize);
@@ -258,12 +266,14 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
         completedOpen,
         expandedAgents,
         compactCopied,
+        showSubagentsInline,
       );
     }
 
     const popEl = popoverSlot.querySelector<HTMLElement>(".popover");
     if (popEl) {
       popEl.style.transformOrigin = originCss;
+      popEl.dataset.popDir = popDir;
     }
 
     const nextBody = popoverSlot.querySelector<HTMLElement>(".pop-body");
@@ -417,6 +427,7 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
         | "roundedBarEndColorCoded"
         | "showSmartCache"
         | "showCompactButton"
+        | "showSubagentSideDock"
         | "useAutoCompactWindow"
         | undefined;
       if (!key) return;
@@ -441,6 +452,22 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
           }
         }
       }
+    } else if (action === "set-corner") {
+      const value = target.dataset["value"] as OverlayCorner | undefined;
+      if (!value) return;
+      settingsPinned = true;
+      popoverSlot.querySelectorAll<HTMLElement>('[data-action="set-corner"]').forEach((btn) => {
+        const btnVal = btn.dataset["value"] as OverlayCorner;
+        btn.setAttribute(
+          "aria-pressed",
+          String(isComposerCorner(value) ? isComposerCorner(btnVal) : btnVal === value),
+        );
+      });
+      const dockSub = popoverSlot.querySelector<HTMLElement>("[data-side-dock-sub]");
+      if (dockSub) dockSub.textContent = sideDockSubLabel(value);
+      const barSizeWrap = popoverSlot.querySelector<HTMLElement>("[data-bar-size-wrap]");
+      if (barSizeWrap) barSizeWrap.style.opacity = isComposerCorner(value) ? "" : "0.45";
+      persistSettings({ corner: value, expanded: false });
     } else if (action === "toggle-more-display") {
       moreDisplayOpen = !moreDisplayOpen;
       target.setAttribute("aria-expanded", String(moreDisplayOpen));
@@ -508,6 +535,12 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
     }
   });
 
+  frame.addEventListener("pointerleave", () => {
+    if (!settingsPinned) return;
+    settingsPinned = false;
+    void invoke("release_popover_pin").catch(() => {});
+  });
+
   if (typeof ResizeObserver !== "undefined") {
     const observer = new ResizeObserver(() => {
       scheduleLayoutSync(false);
@@ -527,8 +560,12 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
     openId = state.openId;
     activePaneIndex = state.paneIndex;
     popoverMode = state.mode;
+    if (popoverMode !== "settings") {
+      settingsPinned = false;
+    }
     maxPopHeight = Math.max(180, Math.min(DEFAULT_MAX_POP_HEIGHT, state.maxHeight || DEFAULT_MAX_POP_HEIGHT));
     originCss = state.originCss || "bottom right";
+    showSubagentsInline = state.showSubagentsInline;
     if (state.pane) {
       snapshot = state.pane.snapshot;
     } else if (state.mode === "none") {
