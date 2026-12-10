@@ -111,7 +111,9 @@ impl WindowsTracker {
         self.maybe_wake(window.window_id, had_composers);
 
         let mut composers: Vec<TrackedComposer> = uia
-            .map_or_default(|client| client.query_composers(window.window_id, window.rect))
+            .map_or_default(|client| {
+                client.query_composers(window.window_id, window.rect, &window.title)
+            })
             .into_iter()
             .map(|raw| TrackedComposer {
                 pane_index: 0,
@@ -194,8 +196,9 @@ impl WindowsTracker {
             };
         }
 
-        // Re-query UIA when due, or return updated z-order/window metadata while throttled.
-        if uia_due || self.last_snapshot.composers.is_empty() {
+        // Re-query UIA when due (or immediately after startup/unminimize), keeping steady-state
+        // main-menu typing throttled to MIN_UIA_REFRESH_INTERVAL.
+        if uia_due || self.last_window_rect.is_none() {
             return self.query_full(uia, false);
         }
 

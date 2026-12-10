@@ -32,10 +32,10 @@ Scrolling through `/context` output just to see how much room is left in a threa
 
 ### Windows 10 / 11
 
-1. Download **`ContextHUD_<version>_x64-setup.exe`** (for example, `ContextHUD_0.3.1_x64-setup.exe`) from the [latest release](https://github.com/Fireyize/ContextHUD/releases/latest).
-2. Double-click the installer. If Windows SmartScreen shows *"Windows protected your PC"*, click **More info -> Run anyway**. It installs for your user account with **no administrator prompt**, adds a **ContextHUD** Start menu shortcut, and launches into the system tray.
+1. Download **`ContextHUD_<version>_x64-setup.exe`** (for example, `ContextHUD_0.3.2_x64-setup.exe`) from the [latest release](https://github.com/Fireyize/ContextHUD/releases/latest).
+2. Double-click the installer. If Windows SmartScreen shows *"Windows protected your PC"*, click **More info -> Run anyway**. It installs in one click for your user account with **no administrator prompt**, adds a **ContextHUD** Start menu shortcut, and launches into the system tray.
 3. Open T3 Code Desktop — the HUD bar attaches above each visible composer automatically.
-4. **Clean uninstall:** Remove **ContextHUD** from **Windows Settings -> Apps** (or right-click it in the Start menu -> **Uninstall**). The uninstaller removes the app, its startup entries, `settings.json` (and the config folder if empty), and its WebView2 cache folder cleanly while keeping T3 Code untouched.
+4. **Clean uninstall:** Remove **ContextHUD** from **Windows Settings -> Apps**, or re-run the same installer version to choose **Uninstall** directly. The uninstaller removes the app, its startup entries, `settings.json` (and the config folder if empty), and its WebView2 cache folder cleanly while keeping T3 Code untouched.
 
 ### macOS 12+ (Apple Silicon & Intel)
 
@@ -54,7 +54,7 @@ Scrolling through `/context` output just to see how much room is left in a threa
 Every release installer is compiled directly by GitHub Actions from the tagged public commit with a signed build provenance attestation and `SHA256SUMS.txt`:
 
 ```sh
-gh attestation verify ContextHUD_0.3.1_x64-setup.exe --repo Fireyize/ContextHUD
+gh attestation verify ContextHUD_0.3.2_x64-setup.exe --repo Fireyize/ContextHUD
 ```
 
 ## Features
@@ -63,7 +63,7 @@ gh attestation verify ContextHUD_0.3.1_x64-setup.exe --repo Fireyize/ContextHUD
 - **Auto-compact aware context bar.** Reads compaction thresholds from Claude settings/environment variables and Codex config so 100% on the bar reflects when compaction actually triggers, with optional custom caps (`200k`, `400k`, `500k`, `1M`, or shorthand like `180k` / `1.5M`).
 - **Smart Cache warmth and timer.** Reads exact 5-minute and 1-hour ephemeral cache TTLs from Claude transcripts and learns empirical cache windows for Codex and Antigravity, shown as a warm, warming, cooling, or cold pill or bar.
 - **Live subagents breakdown.** Tracks active and completed subagents across Claude, Codex, Antigravity, and OpenCode—including across mid-thread provider switches—with expandable uncached, cached, cache-create, and output token counts.
-- **Native split-pane tracking and zero-jump popovers.** Tracks every visible composer simultaneously in T3 Code split view with per-monitor DPI / Retina scaling and strict relative z-ordering, opening details and settings in separate popovers without shifting or clipping the bar.
+- **Flexible placement, split-pane tracking, and zero-jump popovers.** Tracks every visible composer simultaneously in T3 Code split view with per-monitor DPI / Retina scaling, progressive horizontal auto-scaling on narrow panes, optional corner pill placement (`Top left`, `Top right`, `Bottom left`, `Bottom right`), a floating subagent side dock, and strict relative z-ordering.
 - **Non-activating system tray / menu bar and auto-sleep.** Drops to near-zero CPU when T3 Code is closed and provides Pause/Resume (with a grey paused tray icon), Launch at Startup, and passive update checks from a custom dark popup menu.
 - **Resets cleanly on `/clear` and compaction.** Clears stale occupancy immediately after conversation resets while preserving cumulative thread token totals across the session.
 
@@ -108,6 +108,6 @@ pnpm --dir apps/desktop exec tauri build --bundles dmg
 
 ## Status
 
-`v0.3.1` runs natively on Windows 10 / 11 and macOS 12+ (Apple Silicon and Intel). See [CHANGELOG.md](CHANGELOG.md) or [GitHub Releases](https://github.com/Fireyize/ContextHUD/releases) for release history. ContextHUD is an independent, unofficial add-on and is not affiliated with or endorsed by Ping Labs / T3 Tools.
+`v0.3.2` runs natively on Windows 10 / 11 and macOS 12+ (Apple Silicon and Intel). See [CHANGELOG.md](CHANGELOG.md) or [GitHub Releases](https://github.com/Fireyize/ContextHUD/releases) for release history. ContextHUD is an independent, unofficial add-on and is not affiliated with or endorsed by Ping Labs / T3 Tools.
 
 See [NOTICE](NOTICE) for third-party acknowledgements and [LICENSE](LICENSE) for MIT license terms.

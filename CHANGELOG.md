@@ -2,6 +2,13 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-10
+
+- Replaced the legacy multi-step Windows setup wizard with a streamlined one-click dark-branded installer that closes automatically and opens an in-app ContextHUD finish card with a system tray callout and live Launch at Startup switch (normal launches remain silent in the tray).
+- Added same-version maintenance detection to the Windows installer so re-running the installer for an already-installed version offers a direct Uninstall or Reinstall choice while fresh installs and upgrades stay one-click.
+- Restored full layout feature parity across Windows and macOS: **Position** settings (`Above composer`, `Top left`, `Top right`, `Bottom left`, `Bottom right`) with compact corner pill collision squeeze and directional popovers, progressive horizontal auto-scaling for narrow split panes, and the floating **Subagent side dock** in the right chat margin.
+- Fixed the HUD bar appearing on T3 Code's main menu / new-thread welcome screen on both Windows and macOS, including when a welcome pane is open beside an active thread in split view.
+
 ## [0.3.1] - 2026-12-09
 
 - Added macOS 12+ support with Apple Silicon (`aarch64`) and Intel (`x64`) `.dmg` installers, native Accessibility + AppKit composer tracking (including `AXManualAccessibility` wake-up and Retina multi-monitor alignment), menu bar utility mode (no Dock icon), and an inline Accessibility permission shortcut in the menu bar popup when permission is needed.

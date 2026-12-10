@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   GITHUB_URL,
   type BarSize,
+  type OverlayCorner,
   type OverlaySettings,
   type SmartCacheStyle,
   type UpdateStatus,
@@ -20,6 +21,21 @@ export function escapeHtml(text: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+export function isComposerCorner(corner: OverlayCorner): boolean {
+  return corner === "composer-top" || corner === "composer-bar";
+}
+
+export function sideDockSubLabel(corner: OverlayCorner): string {
+  return isComposerCorner(corner)
+    ? "Float subagents in right chat margin"
+    : "Shown inline in corner pill mode";
+}
+
+// "Cache 99%" -> "99%": compact label kept when the bar or corner pill squeezes horizontally.
+export function cacheShortLabel(label: string): string {
+  return label.replace(/^Cache\s+/i, "");
 }
 
 export function getCacheIcon(state: SmartCacheViewModel["state"]): string {
@@ -101,6 +117,10 @@ export function syncCacheDom(root: ParentNode, sc: SmartCacheViewModel | null): 
   const showTimer = sc.compactTimer.length > 0;
   root.querySelectorAll<HTMLElement>("[data-cache-label]").forEach((el) => {
     if (el.textContent !== sc.pillLabel) el.textContent = sc.pillLabel;
+  });
+  root.querySelectorAll<HTMLElement>("[data-cache-short]").forEach((el) => {
+    const short = cacheShortLabel(sc.pillLabel);
+    if (el.textContent !== short) el.textContent = short;
   });
   root.querySelectorAll<HTMLElement>("[data-cache-sep]").forEach((el) => {
     el.style.display = showTimer ? "" : "none";
@@ -276,6 +296,137 @@ function renderAgentRow(agent: AgentRowViewModel, isExpanded: boolean): string {
   `;
 }
 
+function renderDockAgentItem(agent: AgentRowViewModel, isExpanded: boolean): string {
+  const pulseHtml = agent.isActive ? `<span class="pulse-dot" title="Running"></span>` : "";
+  const barHtml =
+    agent.contextPercent !== null
+      ? `<div class="bar-track sub-track" data-severity="${agent.severity}"><div class="bar-fill" data-severity="${agent.severity}" style="width:${agent.contextPercent}%"></div></div>`
+      : "";
+  const pctColor =
+    agent.severity === "critical"
+      ? ` style="color:var(--destructive,#ef4444)"`
+      : agent.severity === "warn"
+        ? ` style="color:var(--warning,#f59e0b)"`
+        : "";
+
+  return `
+    <div class="sub-dock-item">
+      <button class="sub-dock-item-btn" type="button" data-action="open-dock-details" data-agent-id="${escapeHtml(agent.id)}" aria-expanded="${isExpanded}" title="${escapeHtml(`${agent.title} · Click for breakdown`)}">
+        <div class="agent-top">
+          <div class="agent-name" title="${escapeHtml(agent.title)}">
+            ${pulseHtml}
+            ${renderProviderIcon(agent.provider, 11)}
+            <span class="agent-title-text">${escapeHtml(agent.title)}</span>
+          </div>
+          <span class="num" style="font-size:11px;font-weight:550;"${pctColor}>${escapeHtml(agent.contextLabel)}</span>
+        </div>
+        ${barHtml}
+        <div class="sub-dock-meta num">
+          <span>${escapeHtml(agent.contextDetail)}</span>
+          <span>${escapeHtml(agent.cumulativeLabel)} tot</span>
+        </div>
+      </button>
+    </div>
+  `;
+}
+
+export function computeSubDockDataSig(vm: OverlayViewModel): string {
+  const serialize = (a: AgentRowViewModel): string =>
+    [
+      a.id,
+      a.isActive ? "1" : "0",
+      a.provider,
+      a.title,
+      a.model,
+      a.severity,
+      a.contextPercent ?? "",
+      a.contextLabel,
+      a.contextDetail,
+      a.cumulativeLabel,
+      a.requestCount ?? "",
+      a.breakdownBars.map((b) => `${b.kind}:${b.rawTokens}:${b.percent}`).join(","),
+    ].join("~");
+  return `${vm.runningSubagents.map(serialize).join("|")}||${vm.completedSubagents.map(serialize).join("|")}`;
+}
+
+export function renderSubagentsSideDock(
+  vm: OverlayViewModel,
+  completedOpen: boolean,
+  expandedAgents: ReadonlySet<string>,
+): string {
+  if (!vm.hasThread || vm.subagents.length === 0) return "";
+
+  const hasRunning = vm.runningSubagents.length > 0;
+
+  if (!hasRunning) {
+    return `
+      <div class="sub-dock-card" data-dock-mode="done-only" data-expanded="${completedOpen}" aria-label="Thread subagents">
+        <div class="sub-dock-head-row">
+          <button class="sub-dock-head sub-dock-head-btn" type="button" data-action="toggle-completed" aria-expanded="${completedOpen}">
+            <span class="sub-dock-head-left">
+              ${LUCIDE_ICONS.layers}
+              <span>Subagents</span>
+            </span>
+            <span class="sub-dock-head-right num">
+              <span>${vm.completedSubagents.length} done</span>
+              <span class="chev-up" data-open="${completedOpen}">${LUCIDE_ICONS.chevronDown}</span>
+            </span>
+          </button>
+        </div>
+        <div class="sub-collapse" data-completed-collapse data-open="${completedOpen}">
+          <div class="sub-collapse-inner">
+            <div class="sub-dock-body">
+              <div class="sub-done-list">
+                ${vm.completedSubagents.map((s) => renderCompletedSubagentRow(s, expandedAgents.has(s.id))).join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const runningHtml = `<div class="sub-dock-live-list">${vm.runningSubagents
+    .map((s) => renderDockAgentItem(s, expandedAgents.has(s.id)))
+    .join("")}</div>`;
+
+  const completedHtml =
+    vm.completedSubagents.length > 0
+      ? `<button class="sub-section-toggle" type="button" data-action="toggle-completed" aria-expanded="${completedOpen}">
+           <span class="accordion-left">
+             <span class="chev" data-open="${completedOpen}">${LUCIDE_ICONS.chevronRight}</span>
+             <span>Completed</span>
+           </span>
+           <span class="num">${vm.completedSubagents.length}</span>
+         </button>
+         <div class="sub-collapse" data-completed-collapse data-open="${completedOpen}">
+           <div class="sub-collapse-inner">
+             <div class="sub-done-list">
+               ${vm.completedSubagents
+                 .map((s) => renderCompletedSubagentRow(s, expandedAgents.has(s.id)))
+                 .join("")}
+             </div>
+           </div>
+         </div>`
+      : "";
+
+  return `
+    <div class="sub-dock-card" data-dock-mode="live" data-expanded="true" aria-label="Thread subagents">
+      <button class="sub-dock-head sub-dock-head-btn" type="button" data-action="open-dock-details" title="Open context &amp; subagent breakdown">
+        <span class="sub-dock-head-left">
+          ${LUCIDE_ICONS.layers}
+          <span>Subagents</span>
+        </span>
+        <span class="sub-dock-live num"><span class="pulse-dot"></span>${vm.runningSubagents.length} live</span>
+      </button>
+      <div class="sub-dock-body">
+        ${runningHtml}
+        ${completedHtml}
+      </div>
+    </div>
+  `;
+}
+
 export function renderUpdateJumpCue(status: UpdateStatus): string {
   if (status.phase === "available" && status.latestVersion) {
     return `<button class="update-jump-pill" type="button" data-action="scroll-to-updates"><span class="update-jump-dot" aria-hidden="true"></span><span class="update-jump-text">v${escapeHtml(status.latestVersion)} is ready</span><span class="update-jump-hint">Scroll to update ${LUCIDE_ICONS.arrowDown}</span></button>`;
@@ -351,6 +502,12 @@ export function renderSettingsPopover(
     { id: "pill", label: "Pill" },
     { id: "bar", label: "Bar" },
   ];
+  const corners: readonly { id: OverlayCorner; label: string }[] = [
+    { id: "top-left", label: "Top left" },
+    { id: "top-right", label: "Top right" },
+    { id: "bottom-left", label: "Bottom left" },
+    { id: "bottom-right", label: "Bottom right" },
+  ];
   const caps: readonly { value: string; label: string }[] = [
     { value: "", label: "Auto" },
     { value: "200000", label: "200k" },
@@ -363,6 +520,8 @@ export function renderSettingsPopover(
   const isCustomCap = settings.customAutoCompactTokens !== null && !PRESET_CAP_VALUES.has(capStr);
   const customCapValue = isCustomCap ? formatCapInput(settings.customAutoCompactTokens) : "";
   const cacheStyleOpacity = settings.showSmartCache ? "" : ` style="opacity:0.45;"`;
+  const composerMode = isComposerCorner(settings.corner);
+  const barSizeOpacity = composerMode ? "" : ` style="opacity:0.45;"`;
 
   return `
     <div class="popover" data-settings-popover="true" role="dialog" aria-label="ContextHUD settings">
@@ -468,6 +627,35 @@ export function renderSettingsPopover(
           <div class="settings-group-title">Layout</div>
           <div class="settings-card">
             <div class="settings-sub-control">
+              <div class="setting-kicker">Position</div>
+              <div class="pos-stack">
+                <button class="pos-full" type="button" data-action="set-corner" data-value="composer-top" aria-pressed="${composerMode}">
+                  Above composer
+                </button>
+                <div class="segmented cols-2" data-seg-group="corner">
+                  ${corners
+                    .map(
+                      (c) =>
+                        `<button class="seg-btn" type="button" data-action="set-corner" data-value="${c.id}" aria-pressed="${settings.corner === c.id}">${c.label}</button>`,
+                    )
+                    .join("")}
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-divider"></div>
+
+            <button class="toggle-row" type="button" role="switch" data-action="toggle-setting" data-key="showSubagentSideDock" aria-checked="${settings.showSubagentSideDock}">
+              <div class="toggle-meta">
+                <span class="toggle-label">Side subagents dock</span>
+                <span class="toggle-sub" data-side-dock-sub>${sideDockSubLabel(settings.corner)}</span>
+              </div>
+              <span class="switch" aria-hidden="true"></span>
+            </button>
+
+            <div class="settings-divider"></div>
+
+            <div class="settings-sub-control" data-bar-size-wrap${barSizeOpacity}>
               <div class="setting-kicker">Bar height</div>
               <div class="segmented cols-3" data-seg-group="barSize">
                 ${barSizes
@@ -550,6 +738,7 @@ export function renderDetailsPopover(
   completedOpen: boolean,
   expandedAgents: ReadonlySet<string>,
   compactCopied: boolean,
+  showSubagentsInline = true,
 ): string {
   const pctWidth = vm.leadContextPercent ?? 0;
   const turnsLabel =
@@ -619,14 +808,14 @@ export function renderDetailsPopover(
               </div>
 
               ${
-                vm.runningSubagents.length > 0
+                showSubagentsInline && vm.runningSubagents.length > 0
                   ? `<div class="section-header"><span>Running subagents</span><span class="num">${vm.runningSubagents.length}</span></div>
                      ${vm.runningSubagents.map((s) => renderAgentRow(s, expandedAgents.has(s.id))).join("")}`
                   : ""
               }
 
               ${
-                vm.completedSubagents.length > 0
+                showSubagentsInline && vm.completedSubagents.length > 0
                   ? `<div class="sub-group" data-open="${completedOpen}">
                        <button class="sub-section-toggle" type="button" data-action="toggle-completed" aria-expanded="${completedOpen}">
                          <span class="accordion-left">

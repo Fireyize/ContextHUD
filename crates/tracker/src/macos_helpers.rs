@@ -8,7 +8,10 @@
 use std::cmp::Ordering;
 
 use crate::model::ScreenRect;
-use crate::parse::{is_composer_class, is_t3_process, parse_window_thread_title};
+use crate::parse::{
+    is_centered_draft_composer, is_composer_class, is_draft_hero_overlay_class_tokens,
+    is_t3_process, parse_window_thread_title,
+};
 
 const MESSAGE_PREFIX: &str = "Message";
 
@@ -177,6 +180,37 @@ pub(crate) fn is_skippable_ax_leaf_role(role: &str) -> bool {
     )
 }
 
+/// Returns `true` if an `AXRole` marks the top boundary of a web pane's DOM ancestry.
+#[must_use]
+pub(crate) fn is_ax_ancestor_stop_role(role: &str) -> bool {
+    matches!(role, "AXWebArea" | "AXWindow" | "AXApplication")
+}
+
+/// Returns `true` when an ancestor's `AXDOMClassList` matches T3 Code's centered
+/// draft-hero / main-menu composer overlay.
+#[must_use]
+pub(crate) fn is_macos_draft_hero_ancestor(dom_classes: &[String]) -> bool {
+    is_draft_hero_overlay_class_tokens(
+        dom_classes
+            .iter()
+            .flat_map(|cls| cls.split_ascii_whitespace()),
+    )
+}
+
+/// Returns `true` when a macOS AX composer element belongs to T3 Code's main menu /
+/// new-thread welcome screen and should not receive a HUD bar.
+#[must_use]
+pub(crate) fn should_exclude_macos_composer(
+    has_draft_hero_ancestor: bool,
+    raw_name: &str,
+    window_title: &str,
+    card_rect: ScreenRect,
+    window_rect: ScreenRect,
+) -> bool {
+    has_draft_hero_ancestor
+        || is_centered_draft_composer(raw_name, window_title, card_rect, window_rect)
+}
+
 /// Returns `true` when an `AXUIElement` matches T3 Code's Tiptap composer input.
 #[must_use]
 pub(crate) fn is_macos_composer_element(
@@ -327,8 +361,10 @@ mod tests {
     use super::{
         WindowCandidateRank, ax_window_match_distance, cg_rect_to_screen_rect,
         cocoa_rect_to_top_left, compare_window_candidates, extract_composer_raw_name,
-        is_electron_candidate, is_macos_composer_element, is_skippable_ax_leaf_role,
-        is_t3_macos_process, sanitize_lock_name, select_composer_card_rect, top_left_rect_to_cocoa,
+        is_ax_ancestor_stop_role, is_electron_candidate, is_macos_composer_element,
+        is_macos_draft_hero_ancestor, is_skippable_ax_leaf_role, is_t3_macos_process,
+        sanitize_lock_name, select_composer_card_rect, should_exclude_macos_composer,
+        top_left_rect_to_cocoa,
     };
     use crate::model::ScreenRect;
     use std::cmp::Ordering;
@@ -575,5 +611,85 @@ mod tests {
             ax_window_match_distance(big, ScreenRect::new(400, 400, 500, 500), "A", "A"),
             None
         );
+    }
+
+    #[test]
+    fn excludes_macos_draft_hero_welcome_composers_and_keeps_active_split_panes() {
+        let draft_overlay_classes: Vec<String> = [
+            "pointer-events-none",
+            "absolute",
+            "inset-0",
+            "z-20",
+            "flex",
+            "flex-col",
+            "before:basis-[max(0px,calc(50%-5rem))]",
+            "*:shrink-0",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let active_overlay_classes: Vec<String> = [
+            "pointer-events-none",
+            "absolute",
+            "inset-x-0",
+            "bottom-0",
+            "z-20",
+            "pt-1.5",
+            "sm:pt-2",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        assert!(is_macos_draft_hero_ancestor(&draft_overlay_classes));
+        assert!(!is_macos_draft_hero_ancestor(&active_overlay_classes));
+        assert!(is_ax_ancestor_stop_role("AXWebArea"));
+        assert!(is_ax_ancestor_stop_role("AXWindow"));
+        assert!(!is_ax_ancestor_stop_role("AXGroup"));
+
+        let window = ScreenRect::new(0, 37, 1512, 877);
+        let centered_card = ScreenRect::new(400, 380, 712, 112);
+        let docked_card = ScreenRect::new(400, 748, 712, 112);
+
+        // Welcome pane excluded via ancestor class even in split view with an active thread window title.
+        assert!(should_exclude_macos_composer(
+            is_macos_draft_hero_ancestor(&draft_overlay_classes),
+            "Message New thread",
+            "homelab / Active Thread",
+            centered_card,
+            window,
+        ));
+        // Welcome pane excluded even on a short window where media queries shift the card lower.
+        assert!(should_exclude_macos_composer(
+            is_macos_draft_hero_ancestor(&draft_overlay_classes),
+            "Message New thread",
+            "T3 Code",
+            docked_card,
+            ScreenRect::new(0, 37, 1512, 480),
+        ));
+        // Active thread pane next to a welcome pane stays included.
+        assert!(!should_exclude_macos_composer(
+            is_macos_draft_hero_ancestor(&active_overlay_classes),
+            "Message Active Thread",
+            "T3 Code",
+            docked_card,
+            window,
+        ));
+        // Newly submitted active thread docked at bottom stays included before auto-renaming.
+        assert!(!should_exclude_macos_composer(
+            is_macos_draft_hero_ancestor(&active_overlay_classes),
+            "Message New thread",
+            "T3 Code",
+            docked_card,
+            window,
+        ));
+        // Fallback excludes centered welcome screen when AXDOMClassList is absent on ancestors.
+        assert!(should_exclude_macos_composer(
+            false,
+            "Message New thread",
+            "T3 Code",
+            centered_card,
+            window,
+        ));
     }
 }

@@ -17,9 +17,10 @@ use std::time::{Duration, Instant};
 
 use crate::macos_helpers::{
     WindowCandidateRank, ax_window_match_distance, cg_rect_to_screen_rect, cocoa_rect_to_top_left,
-    compare_window_candidates, extract_composer_raw_name, is_electron_candidate,
-    is_macos_composer_element, is_skippable_ax_leaf_role, is_t3_macos_process, sanitize_lock_name,
-    select_composer_card_rect, top_left_rect_to_cocoa,
+    compare_window_candidates, extract_composer_raw_name, is_ax_ancestor_stop_role,
+    is_electron_candidate, is_macos_composer_element, is_macos_draft_hero_ancestor,
+    is_skippable_ax_leaf_role, is_t3_macos_process, sanitize_lock_name, select_composer_card_rect,
+    should_exclude_macos_composer, top_left_rect_to_cocoa,
 };
 use crate::model::{PointerAndEscapeState, ScreenRect};
 
@@ -72,6 +73,7 @@ const SINGLE_INSTANCE_RETRY_SLICE: Duration = Duration::from_millis(50);
 
 const MAX_AX_DEPTH: usize = 48;
 const MAX_AX_NODES: usize = 4_000;
+const MAX_COMPOSER_ANCESTORS: usize = 12;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -744,9 +746,18 @@ fn try_extract_composer(
         return None;
     }
 
-    let ancestors = read_ax_ancestor_rects(element, 3);
-    let card_rect = select_composer_card_rect(input_rect, &ancestors, window_rect);
+    let ancestors = inspect_ax_ancestors(element, MAX_COMPOSER_ANCESTORS);
+    let card_rect = select_composer_card_rect(input_rect, &ancestors.rects, window_rect);
     let raw_name = extract_composer_raw_name(&title, &desc, &placeholder, effective_title);
+    if should_exclude_macos_composer(
+        ancestors.is_draft_hero,
+        &raw_name,
+        effective_title,
+        card_rect,
+        window_rect,
+    ) {
+        return None;
+    }
     Some(RawComposer {
         raw_name,
         card_rect,
@@ -1315,19 +1326,41 @@ fn read_ax_rect(element: AXUIElementRef) -> Option<ScreenRect> {
     Some(cg_rect_to_screen_rect(pt.x, pt.y, sz.width, sz.height))
 }
 
-fn read_ax_ancestor_rects(element: AXUIElementRef, max_levels: usize) -> Vec<ScreenRect> {
-    let mut rects = Vec::with_capacity(max_levels);
+struct AxAncestorSummary {
+    rects: Vec<ScreenRect>,
+    is_draft_hero: bool,
+}
+
+fn inspect_ax_ancestors(element: AXUIElementRef, max_levels: usize) -> AxAncestorSummary {
+    let mut rects = Vec::with_capacity(3);
+    let mut is_draft_hero = false;
     let mut current: Option<CfOwned> = copy_ax_attribute(element, "AXParent");
     for _ in 0..max_levels {
         let Some(parent) = current else {
             break;
         };
-        if let Some(rect) = read_ax_rect(parent.as_ptr()) {
+        if copy_ax_string(parent.as_ptr(), "AXRole")
+            .as_deref()
+            .is_some_and(is_ax_ancestor_stop_role)
+        {
+            break;
+        }
+        if rects.len() < 3
+            && let Some(rect) = read_ax_rect(parent.as_ptr())
+        {
             rects.push(rect);
+        }
+        let classes = copy_ax_string_array(parent.as_ptr(), "AXDOMClassList");
+        if is_macos_draft_hero_ancestor(&classes) {
+            is_draft_hero = true;
+            break;
         }
         current = copy_ax_attribute(parent.as_ptr(), "AXParent");
     }
-    rects
+    AxAncestorSummary {
+        rects,
+        is_draft_hero,
+    }
 }
 
 fn find_matching_ax_window(

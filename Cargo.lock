@@ -379,7 +379,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "contexthud-desktop"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "contexthud-telemetry",
  "contexthud-tracker",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "contexthud-telemetry"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "dirs 7.0.0",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "contexthud-tracker"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "libc",
  "serde",
