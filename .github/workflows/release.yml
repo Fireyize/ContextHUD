@@ -80,7 +80,15 @@ jobs:
 
   build-windows:
     needs: verify
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
     defaults:
       run:
         shell: pwsh
@@ -104,9 +112,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.target }}
 
       - name: Install desktop dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
@@ -120,25 +131,30 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Clippy (${{ matrix.target }})
+        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
 
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (${{ matrix.target }})
+        run: cargo test --workspace --target ${{ matrix.target }}
 
-      - name: Build Windows NSIS installer
-        run: pnpm --dir apps/desktop exec tauri build --bundles nsis
+      - name: Build Windows NSIS installer (${{ matrix.target }})
+        run: pnpm --dir apps/desktop exec tauri build --bundles nsis --target ${{ matrix.target }}
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
       - name: Collect Windows installer assets
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
         run: |
           @'
           const fs = require("node:fs");
           const path = require("node:path");
 
+          const target = process.env.BUILD_TARGET;
           const nsisDirs = [
+            path.join("target", target, "release", "bundle", "nsis"),
+            path.join("apps", "desktop", "src-tauri", "target", target, "release", "bundle", "nsis"),
             path.join("target", "release", "bundle", "nsis"),
             path.join("apps", "desktop", "src-tauri", "target", "release", "bundle", "nsis"),
           ];
@@ -163,13 +179,13 @@ jobs:
           for (const file of entries.sort()) {
             fs.copyFileSync(path.join(nsisDir, file), path.join(outDir, file));
           }
-          console.log(`Collected Windows assets: ${fs.readdirSync(outDir).join(", ")}`);
+          console.log(`Collected Windows (${target}) assets: ${fs.readdirSync(outDir).join(", ")}`);
           '@ | node -
 
-      - name: Upload Windows assets
+      - name: Upload Windows assets (${{ matrix.target }})
         uses: actions/upload-artifact@v4
         with:
-          name: release-windows
+          name: release-windows-${{ matrix.target }}
           path: dist-windows/*
           if-no-files-found: error
 
@@ -338,12 +354,16 @@ jobs:
 
           const downloadedDir = "downloaded-assets";
           const entries = fs.readdirSync(downloadedDir).sort();
-          const winInstaller = entries.find((name) => name.endsWith("-setup.exe"));
+          const winX64Installer = entries.find((name) => name.endsWith("-setup.exe") && /x64|x86_64/i.test(name));
+          const winArm64Installer = entries.find((name) => name.endsWith("-setup.exe") && /arm64|aarch64/i.test(name));
           const macArmDmg = entries.find((name) => name.endsWith(".dmg") && /aarch64|arm64/i.test(name));
           const macIntelDmg = entries.find((name) => name.endsWith(".dmg") && /x64|x86_64/i.test(name));
 
-          if (!winInstaller) {
-            throw new Error(`Missing Windows *-setup.exe in downloaded assets: ${entries.join(", ")}`);
+          if (!winX64Installer) {
+            throw new Error(`Missing Windows x64 *-setup.exe in downloaded assets: ${entries.join(", ")}`);
+          }
+          if (!winArm64Installer) {
+            throw new Error(`Missing Windows ARM64 *-setup.exe in downloaded assets: ${entries.join(", ")}`);
           }
           if (!macArmDmg) {
             throw new Error(`Missing macOS Apple Silicon .dmg in downloaded assets: ${entries.join(", ")}`);
@@ -393,7 +413,10 @@ jobs:
           const releaseNotes = [
             "### Download (Windows 10 / 11)",
             "",
-            `Download **${winInstaller}** below and run it to install ContextHUD for your user account (no administrator prompt required).`,
+            `- **Standard PC (x64 / Intel & AMD):** **${winX64Installer}**`,
+            `- **Windows on ARM (Snapdragon / Surface Pro):** **${winArm64Installer}**`,
+            "",
+            "Run the installer for your PC to install ContextHUD for your user account (no administrator prompt required).",
             "",
             "### Download (macOS 12+)",
             "",
@@ -417,7 +440,8 @@ jobs:
             "Every release asset is built by GitHub Actions from this tagged commit with a signed build provenance attestation:",
             "",
             "```sh",
-            `gh attestation verify ${winInstaller} --repo ${repo}`,
+            `gh attestation verify ${winX64Installer} --repo ${repo}`,
+            `gh attestation verify ${winArm64Installer} --repo ${repo}`,
             `gh attestation verify ${macArmDmg} --repo ${repo}`,
             `gh attestation verify ${macIntelDmg} --repo ${repo}`,
             "```",

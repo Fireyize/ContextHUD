@@ -36,13 +36,15 @@ As of December 2026, T3 Code's built-in Context window setting shows reported us
 
 ## Download & Install
 
-> **[Download ContextHUD v0.3.2 for Windows & macOS (GitHub Releases)](https://github.com/Fireyize/ContextHUD/releases/latest)**
+> **[Download ContextHUD v0.3.3 for Windows & macOS (GitHub Releases)](https://github.com/Fireyize/ContextHUD/releases/latest)**
 
-*Releases are free, open-source, and currently unsigned (no paid Microsoft or Apple certificates), so Windows and macOS show a one-time unsigned-app prompt on first launch. Every installer carries a GitHub-signed build provenance attestation tying it to the public `v0.3.2` source—see [Verify & audit the release](#review-the-release--data-handling), or [build from source](#building-from-source) locally.*
+*Releases are free, open-source, and currently unsigned (no paid Microsoft or Apple certificates), so Windows and macOS show a one-time unsigned-app prompt on first launch. Every installer carries a GitHub-signed build provenance attestation tying it to the public `v0.3.3` source—see [Verify & audit the release](#review-the-release--data-handling), or [build from source](#building-from-source) locally.*
 
-### Windows 10 / 11
+### Windows 10 / 11 (x64 & ARM64)
 
-1. Download **`ContextHUD_0.3.2_x64-setup.exe`** from the [latest release](https://github.com/Fireyize/ContextHUD/releases/latest).
+1. Download the installer for your PC from the [latest release](https://github.com/Fireyize/ContextHUD/releases/latest):
+   - **Standard PC (x64 / Intel & AMD):** `ContextHUD_0.3.3_x64-setup.exe`
+   - **Windows on ARM (Snapdragon / Surface Pro):** `ContextHUD_0.3.3_arm64-setup.exe`
 2. Double-click the installer. If Windows SmartScreen shows *"Windows protected your PC"*, click **More info -> Run anyway**. It installs in one click for your user account with **no administrator prompt**, adds a **ContextHUD** Start menu shortcut, and opens into the system tray.
 3. Open T3 Code Desktop—the HUD bar attaches above each visible composer automatically.
 4. **Clean uninstall:** Remove **ContextHUD** from **Windows Settings -> Apps**, or re-run the same installer version to choose **Uninstall** directly. It removes the app, startup entry, `settings.json` (and config folder if empty), and WebView2 cache cleanly while leaving T3 Code untouched.
@@ -50,8 +52,8 @@ As of December 2026, T3 Code's built-in Context window setting shows reported us
 ### macOS 12+ (Apple Silicon & Intel)
 
 1. Download the `.dmg` for your Mac from the [latest release](https://github.com/Fireyize/ContextHUD/releases/latest):
-   - **Apple Silicon (M1 / M2 / M3 / M4):** `ContextHUD_0.3.2_aarch64.dmg`
-   - **Intel Mac:** `ContextHUD_0.3.2_x64.dmg`
+   - **Apple Silicon (M1 / M2 / M3 / M4):** `ContextHUD_0.3.3_aarch64.dmg`
+   - **Intel Mac:** `ContextHUD_0.3.3_x64.dmg`
 2. Drag **ContextHUD.app** into `/Applications` and clear the unsigned quarantine flag once before launching:
    ```sh
    xattr -cr /Applications/ContextHUD.app
@@ -71,23 +73,23 @@ As of December 2026, T3 Code's built-in Context window setting shows reported us
 
 ## Review the release & data handling
 
-- **No T3 Code files modified & no admin rights:** ContextHUD runs as an independent user-space app and never edits `app.asar` or injects into T3 Code's Electron process. The workspace sets `unsafe_code = "forbid"` in [`Cargo.toml`](https://github.com/Fireyize/ContextHUD/blob/v0.3.2/Cargo.toml), isolating `unsafe` strictly to OS Accessibility bindings in [`crates/tracker`](https://github.com/Fireyize/ContextHUD/tree/v0.3.2/crates/tracker) ([Windows UIA](https://github.com/Fireyize/ContextHUD/blob/v0.3.2/crates/tracker/src/windows/ffi.rs) · [macOS AX](https://github.com/Fireyize/ContextHUD/blob/v0.3.2/crates/tracker/src/macos/ffi.rs)).
-- **Strictly read-only telemetry:** Opens T3 Code's local `statev2.sqlite` with `SQLITE_OPEN_READ_ONLY` and `PRAGMA query_only = ON` ([`sqlite.rs`](https://github.com/Fireyize/ContextHUD/blob/v0.3.2/crates/telemetry/src/sqlite.rs)) and reads local provider transcripts (Claude, Codex, Antigravity, OpenCode) strictly read-only ([`crates/telemetry`](https://github.com/Fireyize/ContextHUD/tree/v0.3.2/crates/telemetry)). The HUD builds its view in memory and writes nothing back to T3 Code or your providers—only its own `settings.json` inside `%APPDATA%\ContextHUD` (Windows) or `~/Library/Application Support/ContextHUD` (macOS) ([`settings.rs`](https://github.com/Fireyize/ContextHUD/blob/v0.3.2/crates/telemetry/src/settings.rs)).
-- **Auditable network surface (update checks only):** No HTTP client crate is linked into the workspace and the frontend makes no network calls. The only network code in the repository is [`updater.rs`](https://github.com/Fireyize/ContextHUD/blob/v0.3.2/apps/desktop/src-tauri/src/updater.rs), which performs a quiet startup check and manual *Check for Updates* requests solely against ContextHUD's public GitHub Releases (`latest.json`, `/releases/latest`, or the GitHub Releases API) sending only `User-Agent: ContextHUD/<version>`—never prompts, transcripts, or usage data. It fails silently offline, never downloads or installs updates automatically, and restricts external links to `https://github.com/Fireyize/ContextHUD` ([`lib.rs`](https://github.com/Fireyize/ContextHUD/blob/v0.3.2/apps/desktop/src-tauri/src/lib.rs)). ContextHUD never calls or polls private provider usage or quota endpoints.
-- **GitHub-signed build provenance:** Every release file (`ContextHUD_0.3.2_x64-setup.exe`, `ContextHUD_0.3.2_aarch64.dmg`, `ContextHUD_0.3.2_x64.dmg`, `latest.json`, `SHA256SUMS.txt`) is built by GitHub Actions in [`release.yml`](https://github.com/Fireyize/ContextHUD/blob/v0.3.2/.github/workflows/release.yml) and attested with `actions/attest-build-provenance@v4`. Unlike a standalone checksum, the attestation cryptographically proves the installer came from the tagged `v0.3.2` commit and public workflow rather than an unverified local build:
+- **No T3 Code files modified & no admin rights:** ContextHUD runs as an independent user-space app and never edits `app.asar` or injects into T3 Code's Electron process. The workspace sets `unsafe_code = "forbid"` in [`Cargo.toml`](https://github.com/Fireyize/ContextHUD/blob/v0.3.3/Cargo.toml), isolating `unsafe` strictly to OS Accessibility bindings in [`crates/tracker`](https://github.com/Fireyize/ContextHUD/tree/v0.3.3/crates/tracker) ([Windows UIA](https://github.com/Fireyize/ContextHUD/blob/v0.3.3/crates/tracker/src/windows/ffi.rs) · [macOS AX](https://github.com/Fireyize/ContextHUD/blob/v0.3.3/crates/tracker/src/macos/ffi.rs)).
+- **Strictly read-only telemetry:** Opens T3 Code's local `statev2.sqlite` with `SQLITE_OPEN_READ_ONLY` and `PRAGMA query_only = ON` ([`sqlite.rs`](https://github.com/Fireyize/ContextHUD/blob/v0.3.3/crates/telemetry/src/sqlite.rs)) and reads local provider transcripts (Claude, Codex, Antigravity, OpenCode) strictly read-only ([`crates/telemetry`](https://github.com/Fireyize/ContextHUD/tree/v0.3.3/crates/telemetry)). The HUD builds its view in memory and writes nothing back to T3 Code or your providers—only its own `settings.json` inside `%APPDATA%\ContextHUD` (Windows) or `~/Library/Application Support/ContextHUD` (macOS) ([`settings.rs`](https://github.com/Fireyize/ContextHUD/blob/v0.3.3/crates/telemetry/src/settings.rs)).
+- **Auditable network surface (update checks only):** No HTTP client crate is linked into the workspace and the frontend makes no network calls. The only network code in the repository is [`updater.rs`](https://github.com/Fireyize/ContextHUD/blob/v0.3.3/apps/desktop/src-tauri/src/updater.rs), which performs a quiet startup check and manual *Check for Updates* requests solely against ContextHUD's public GitHub Releases (`latest.json`, `/releases/latest`, or the GitHub Releases API) sending only `User-Agent: ContextHUD/<version>`—never prompts, transcripts, or usage data. It fails silently offline, never downloads or installs updates automatically, and restricts external links to `https://github.com/Fireyize/ContextHUD` ([`lib.rs`](https://github.com/Fireyize/ContextHUD/blob/v0.3.3/apps/desktop/src-tauri/src/lib.rs)). ContextHUD never calls or polls private provider usage or quota endpoints.
+- **GitHub-signed build provenance:** Every release file (`ContextHUD_0.3.3_x64-setup.exe`, `ContextHUD_0.3.3_arm64-setup.exe`, `ContextHUD_0.3.3_aarch64.dmg`, `ContextHUD_0.3.3_x64.dmg`, `latest.json`, `SHA256SUMS.txt`) is built by GitHub Actions in [`release.yml`](https://github.com/Fireyize/ContextHUD/blob/v0.3.3/.github/workflows/release.yml) and attested with `actions/attest-build-provenance@v4`. Unlike a standalone checksum, the attestation cryptographically proves the installer came from the tagged `v0.3.3` commit and public workflow rather than an unverified local build:
 
 ```sh
-gh attestation verify ContextHUD_0.3.2_x64-setup.exe --repo Fireyize/ContextHUD --source-ref refs/tags/v0.3.2
+gh attestation verify ContextHUD_0.3.3_x64-setup.exe --repo Fireyize/ContextHUD --source-ref refs/tags/v0.3.3
 ```
 
-*(Run the same command against `ContextHUD_0.3.2_aarch64.dmg` or `ContextHUD_0.3.2_x64.dmg` on macOS, or check digests against `SHA256SUMS.txt`.)*
+*(Run the same command against `ContextHUD_0.3.3_arm64-setup.exe` on Windows ARM64, or `ContextHUD_0.3.3_aarch64.dmg` / `ContextHUD_0.3.3_x64.dmg` on macOS, or check digests against `SHA256SUMS.txt`.)*
 
 ### Data accuracy & tradeoffs
 
 - Claude transcripts report exact 5-minute and 1-hour cache lifetimes; Codex and Antigravity cache timers estimate warmth from consecutive turn gaps.
 - Clicking the optional `/compact` button copies `/compact` to your clipboard instead of modifying T3 Code's UI.
 - Linked remote threads display only the telemetry T3 Code caches locally in SQLite.
-- Windows 10 / 11 and macOS 12+ (Apple Silicon & Intel) are supported; Linux support is planned next.
+- Windows 10 / 11 (x64 & ARM64) and macOS 12+ (Apple Silicon & Intel) are supported; Linux support is planned next.
 - macOS requires a one-time Accessibility permission grant (the same permission used by tools like Rectangle or Raycast) so ContextHUD can read T3 Code's composer bounds passively; Windows requires no permission prompt.
 
 ## Building from source
@@ -119,6 +121,6 @@ pnpm --dir apps/desktop exec tauri build --bundles dmg
 
 ## Status
 
-`v0.3.2` is actively maintained and runs natively on Windows 10 / 11 and macOS 12+ (Apple Silicon and Intel). If a T3 Code update ever changes how composers are exposed, [open an issue](https://github.com/Fireyize/ContextHUD/issues) and it will be looked into. See [CHANGELOG.md](CHANGELOG.md) or [GitHub Releases](https://github.com/Fireyize/ContextHUD/releases) for release history. ContextHUD is an independent, unofficial add-on and is not affiliated with or endorsed by Ping Labs / T3 Tools.
+`v0.3.3` is actively maintained and runs natively on Windows 10 / 11 (x64 and ARM64) and macOS 12+ (Apple Silicon and Intel). If a T3 Code update ever changes how composers are exposed, [open an issue](https://github.com/Fireyize/ContextHUD/issues) and it will be looked into. See [CHANGELOG.md](CHANGELOG.md) or [GitHub Releases](https://github.com/Fireyize/ContextHUD/releases) for release history. ContextHUD is an independent, unofficial add-on and is not affiliated with or endorsed by Ping Labs / T3 Tools.
 
 See [NOTICE](NOTICE) for third-party acknowledgements and [LICENSE](LICENSE) for MIT license terms.

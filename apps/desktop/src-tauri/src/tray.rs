@@ -493,17 +493,17 @@ fn format_tooltip(
     update: &UpdateStatus,
 ) -> &'static str {
     if update.phase == "checking" {
-        "ContextHUD — Checking for updates…"
+        "ContextHUD - Checking for updates…"
     } else if paused {
-        "ContextHUD — Paused"
+        "ContextHUD - Paused"
     } else if !accessibility_trusted {
-        "ContextHUD — Accessibility Needed"
+        "ContextHUD - Accessibility Needed"
     } else if update.has_pending_update() {
-        "ContextHUD — Update Available"
+        "ContextHUD - Update Available"
     } else if attached {
-        "ContextHUD — Attached"
+        "ContextHUD - Attached"
     } else {
-        "ContextHUD — Sleeping"
+        "ContextHUD - Sleeping"
     }
 }
 
@@ -543,31 +543,31 @@ mod tests {
         };
         assert_eq!(
             format_tooltip(true, false, true, &idle),
-            "ContextHUD — Attached"
+            "ContextHUD - Attached"
         );
         assert_eq!(
             format_tooltip(false, false, true, &idle),
-            "ContextHUD — Sleeping"
+            "ContextHUD - Sleeping"
         );
         assert_eq!(
             format_tooltip(true, true, true, &idle),
-            "ContextHUD — Paused"
+            "ContextHUD - Paused"
         );
         assert_eq!(
             format_tooltip(false, false, false, &idle),
-            "ContextHUD — Accessibility Needed"
+            "ContextHUD - Accessibility Needed"
         );
         assert_eq!(
             format_tooltip(true, false, true, &checking),
-            "ContextHUD — Checking for updates…"
+            "ContextHUD - Checking for updates…"
         );
         assert_eq!(
             format_tooltip(true, false, true, &available),
-            "ContextHUD — Update Available"
+            "ContextHUD - Update Available"
         );
         assert_eq!(
             format_tooltip(true, true, true, &available),
-            "ContextHUD — Paused"
+            "ContextHUD - Paused"
         );
     }
 }

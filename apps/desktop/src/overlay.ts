@@ -132,7 +132,7 @@ function renderComposerBarHtml(
 
   const compactBtnHtml = settings.showCompactButton
     ? compactCopied
-      ? `<button class="action-chip" type="button" data-action="compact" data-copied="true" title="Copied /compact — paste into composer">${LUCIDE_ICONS.check}<span class="action-chip-label">Copied</span></button>`
+      ? `<button class="action-chip" type="button" data-action="compact" data-copied="true" title="Copied /compact - paste into composer">${LUCIDE_ICONS.check}<span class="action-chip-label">Copied</span></button>`
       : `<button class="action-chip" type="button" data-action="compact" title="Copy /compact to clipboard">${LUCIDE_ICONS.minimize}<span class="action-chip-label">Compact</span></button>`
     : "";
 

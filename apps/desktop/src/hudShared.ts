@@ -752,7 +752,7 @@ export function renderDetailsPopover(
 
   const compactBtnHtml = (idleLabel: string): string =>
     compactCopied
-      ? `<button class="action-chip" type="button" data-action="compact" data-copied="true" title="Copied /compact — paste into composer">${LUCIDE_ICONS.check}<span>Copied</span></button>`
+      ? `<button class="action-chip" type="button" data-action="compact" data-copied="true" title="Copied /compact - paste into composer">${LUCIDE_ICONS.check}<span>Copied</span></button>`
       : `<button class="action-chip" type="button" data-action="compact" title="Copy /compact to clipboard">${LUCIDE_ICONS.minimize}<span>${idleLabel}</span></button>`;
 
   return `

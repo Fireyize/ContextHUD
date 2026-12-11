@@ -1,4 +1,4 @@
-export const CONTEXTHUD_VERSION = "0.3.2";
+export const CONTEXTHUD_VERSION = "0.3.3";
 export const GITHUB_URL = "https://github.com/Fireyize/ContextHUD";
 
 export const EVENT_PANE_UPDATE = "contexthud:pane-update";

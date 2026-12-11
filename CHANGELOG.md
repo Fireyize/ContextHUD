@@ -2,6 +2,11 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-11
+
+- Added a native Windows ARM64 (`aarch64-pc-windows-msvc`) installer (`ContextHUD_0.3.3_arm64-setup.exe`) for Snapdragon and Surface Pro devices alongside the existing Windows x64 installer, with full CI testing and signed build provenance attestations.
+- Refined system tray and action tooltip labels for cleaner native Windows formatting.
+
 ## [0.3.2] - 2026-12-10
 
 - Replaced the legacy multi-step Windows setup wizard with a streamlined one-click dark-branded installer that closes automatically and opens an in-app ContextHUD finish card with a system tray callout and live Launch at Startup switch (normal launches remain silent in the tray).

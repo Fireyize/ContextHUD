@@ -11,7 +11,15 @@ permissions:
 
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,9 +40,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.target }}
 
       - name: Install desktop dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
@@ -48,11 +59,11 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Clippy (${{ matrix.target }})
+        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
 
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (${{ matrix.target }})
+        run: cargo test --workspace --target ${{ matrix.target }}
 
   macos:
     runs-on: macos-15-intel
