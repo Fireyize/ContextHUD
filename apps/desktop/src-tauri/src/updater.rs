@@ -283,6 +283,13 @@ async fn fetch_update(app: &AppHandle) -> tauri_plugin_updater::Result<Option<Up
         .await
 }
 
+/// True once the Windows installer hand-off has begun. Closing the last window would otherwise
+/// end the event loop and the process before the plugin gets to launch the installer, so the
+/// run loop keeps the process alive until the plugin starts the installer and calls `exit(0)`.
+pub fn is_handing_off_to_installer(app: &AppHandle) -> bool {
+    app.state::<UpdateStore>().exiting.load(Ordering::Acquire)
+}
+
 /// Runs right before the Windows installer starts and the plugin calls `exit(0)`, which skips
 /// destructors. Tears down the tray icon and windows on the main thread and waits, so no ghost
 /// tray icon is left behind.

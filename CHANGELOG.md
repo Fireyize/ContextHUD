@@ -2,6 +2,11 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.6] - 2026-12-12
+
+- Fixed the Windows **Update** button closing ContextHUD without installing anything. ContextHUD shut down as soon as its last window closed, before it could start the installer. It now stays alive until the installer is running, then installs and relaunches the new version.
+- Windows users on 0.3.4 or 0.3.5: download the 0.3.6 installer once. From 0.3.6 on, **Update** works in place. macOS is not affected.
+
 ## [0.3.5] - 2026-12-12
 
 - Fixed the main context number lagging one turn behind. ContextHUD now reads the live usage of the current turn, so it updates while an agent is still working and matches T3 Code's own count.

@@ -498,10 +498,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("ContextHUD failed to build");
 
-    app.run(move |app_handle, event| {
-        if let RunEvent::Exit = event {
-            begin_shutdown(app_handle);
-        }
+    app.run(move |app_handle, event| match event {
+        // The updater closes every window before it launches the Windows installer. Without
+        // this, the last window closing ends the process first and the installer never runs.
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } if updater::is_handing_off_to_installer(app_handle) => api.prevent_exit(),
+        RunEvent::Exit => begin_shutdown(app_handle),
+        _ => {}
     });
 }
 

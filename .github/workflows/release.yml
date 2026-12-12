@@ -476,7 +476,7 @@ jobs:
             "",
             "On first launch, grant one-time **Accessibility** access in **System Settings -> Privacy & Security -> Accessibility** so ContextHUD can read T3 Code's composer bounds passively without modifying T3 Code.",
             "",
-            "Already on ContextHUD 0.3.4 or later? Click **Update** in the tray menu or Settings to update in place.",
+            "Already on ContextHUD 0.3.6 or later, or on macOS 0.3.4 or later? Click **Update** in the tray menu or Settings to update in place. On Windows 0.3.4 and 0.3.5, the Update button closes ContextHUD without installing, so download the installer above once; updates work in place from 0.3.6 on.",
             "",
             "### What's New",
             "",
