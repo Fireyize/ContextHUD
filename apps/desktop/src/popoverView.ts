@@ -89,6 +89,7 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
   let lastCommittedWidth = 0;
   let lastCommittedHeight = 0;
   let layoutSyncRaf: number | null = null;
+  let lastAnimatedKey = "";
 
   const setFocusable = (focusable: boolean): void => {
     void invoke("set_popover_focusable", { focusable }).catch(() => {});
@@ -275,6 +276,14 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
     if (popEl) {
       popEl.style.transformOrigin = originCss;
       popEl.dataset.popDir = popDir;
+      // Live updates rebuild this element; only a fresh open may replay the pop-in
+      // animation, or every telemetry tick looks like the popover closing and reopening.
+      const animKey = `${openId}:${popoverMode}`;
+      if (animKey === lastAnimatedKey) {
+        popEl.dataset.settled = "true";
+      } else {
+        lastAnimatedKey = animKey;
+      }
     }
 
     const nextBody = popoverSlot.querySelector<HTMLElement>(".pop-body");

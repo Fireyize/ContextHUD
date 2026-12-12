@@ -814,10 +814,13 @@ impl TelemetryMonitor {
                 .filter(|t| t.provider_thread_id == pt.provider_thread_id)
                 .cloned()
                 .collect();
-            extract_context_from_provider_thread(pt)
-                .or_else(|| extract_context_from_turns(&latest_pt_turns))
-                .or_else(|| extract_context_from_provider_threads(provider_threads))
+            // The latest turn's `tokenUsage` is live and updates mid-turn. The provider
+            // thread's `contextUsage` lags exactly one turn behind in T3 Code, so it is
+            // only a fallback for drivers that never write per-turn usage.
+            extract_context_from_turns(&latest_pt_turns)
+                .or_else(|| extract_context_from_provider_thread(pt))
                 .or_else(|| extract_context_from_turns(turns))
+                .or_else(|| extract_context_from_provider_threads(provider_threads))
         } else {
             extract_context_from_turns(turns)
         };
@@ -1756,6 +1759,76 @@ mod tests {
             )
             .expect("resolved");
         assert_eq!(resolved.thread_id, "th-real-agy");
+    }
+
+    #[test]
+    fn prefers_live_turn_usage_over_lagging_provider_thread_context() {
+        // Mirrors real T3 Code data: provider-thread `contextUsage` still holds turn 1's
+        // value while turn 2 is running and already reports a larger live `tokenUsage`.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sqlite_path = dir.path().join("statev2.sqlite");
+        let db = Connection::open(&sqlite_path).expect("open db");
+        create_v2_schema(&db);
+
+        db.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?1, ?2, ?3, ?4, NULL)",
+            params![
+                "th-live",
+                "Live turn",
+                "claudeAgent",
+                "2026-12-12T17:18:00.000Z"
+            ],
+        )
+        .expect("insert thread");
+        db.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                "pt-live",
+                "th-live",
+                "claudeAgent",
+                "active",
+                "2026-12-12T17:18:00.000Z",
+                json!({ "contextUsage": { "usedTokens": 64_251, "maxTokens": 1_000_000 } })
+                    .to_string(),
+            ],
+        )
+        .expect("insert pt");
+        let turns = [
+            (1, "completed", Some("2026-12-12T17:03:54.517Z"), 64_251),
+            (2, "running", None, 145_589),
+        ];
+        for (ordinal, status, completed_at, used) in turns {
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_provider_turns VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    format!("turn-{ordinal}"),
+                    "th-live",
+                    "pt-live",
+                    ordinal,
+                    status,
+                    "2026-12-12T17:02:29.762Z",
+                    completed_at,
+                    json!({ "tokenUsage": { "usedTokens": used, "maxTokens": 1_000_000 } })
+                        .to_string(),
+                ],
+            )
+            .expect("insert turn");
+        }
+        drop(db);
+
+        let mut monitor = TelemetryMonitor::new(TelemetryOptions {
+            sqlite_path: Some(sqlite_path),
+            claude_projects_dir: Some(dir.path().join("claude")),
+            claude_settings_path: Some(dir.path().join("settings.json")),
+            codex_config_path: Some(dir.path().join("config.toml")),
+            antigravity_brain_dirs: Some(Vec::new()),
+            env: Some(HashMap::new()),
+        });
+
+        let snapshot = monitor.get_thread_snapshot("th-live").expect("snapshot");
+        let ctx = snapshot.parent.context.expect("ctx");
+        assert_eq!(ctx.used_tokens, 145_589);
+        assert_eq!(ctx.max_tokens, Some(1_000_000));
     }
 
     #[test]

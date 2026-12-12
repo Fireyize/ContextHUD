@@ -2,6 +2,11 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.5] - 2026-12-12
+
+- Fixed the main context number lagging one turn behind. ContextHUD now reads the live usage of the current turn, so it updates while an agent is still working and matches T3 Code's own count.
+- Fixed the details popover flickering while an agent works. Live updates now refresh the numbers in place instead of replaying the open animation.
+
 ## [0.3.4] - 2026-12-12
 
 - The **Update** button in the tray menu and Settings now updates ContextHUD in one click on Windows (x64 and ARM64) and macOS (Apple Silicon and Intel): it downloads the new version from GitHub Releases, verifies its signature, installs it, and restarts, with live download, install, and restart progress.
