@@ -138,7 +138,7 @@ jobs:
         run: cargo test --workspace --target ${{ matrix.target }}
 
       - name: Build Windows NSIS installer (${{ matrix.target }})
-        run: pnpm --dir apps/desktop exec tauri build --bundles nsis --target ${{ matrix.target }}
+        run: pnpm --dir apps/desktop exec tauri build --bundles nsis --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -171,6 +171,9 @@ jobs:
           );
           if (!entries.some((name) => name.endsWith("-setup.exe"))) {
             throw new Error(`No *-setup.exe installer found in ${nsisDir}`);
+          }
+          if (!entries.some((name) => name.endsWith("-setup.exe.sig"))) {
+            throw new Error(`No *-setup.exe.sig updater signature found in ${nsisDir}`);
           }
 
           const outDir = "dist-windows";
@@ -246,8 +249,8 @@ jobs:
         if: matrix.run_tests
         run: cargo test --workspace
 
-      - name: Build macOS DMG (${{ matrix.target }})
-        run: pnpm --dir apps/desktop exec tauri build --bundles dmg --target ${{ matrix.target }}
+      - name: Build macOS DMG and updater bundle (${{ matrix.target }})
+        run: pnpm --dir apps/desktop exec tauri build --bundles app,dmg --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
         env:
           CI: "true"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -262,28 +265,42 @@ jobs:
           const path = require("node:path");
 
           const target = process.env.BUILD_TARGET;
-          const dmgDirs = [
-            path.join("target", target, "release", "bundle", "dmg"),
-            path.join("apps", "desktop", "src-tauri", "target", target, "release", "bundle", "dmg"),
+          const bundleRoots = [
+            path.join("target", target, "release", "bundle"),
+            path.join("apps", "desktop", "src-tauri", "target", target, "release", "bundle"),
           ];
-          const dmgDir = dmgDirs.find((dir) => fs.existsSync(dir));
-          if (!dmgDir) {
-            throw new Error(`No DMG bundle directory found in: ${dmgDirs.join(", ")}`);
+          const bundleRoot = bundleRoots.find((dir) => fs.existsSync(path.join(dir, "dmg")));
+          if (!bundleRoot) {
+            throw new Error(`No DMG bundle directory found in: ${bundleRoots.join(", ")}`);
           }
+          const dmgDir = path.join(bundleRoot, "dmg");
+          const appDir = path.join(bundleRoot, "macos");
 
-          const entries = fs.readdirSync(dmgDir).filter((name) =>
-            name.endsWith(".dmg") || name.endsWith(".dmg.sig")
-          );
-          if (!entries.some((name) => name.endsWith(".dmg"))) {
+          const dmgs = fs.readdirSync(dmgDir).filter((name) => name.endsWith(".dmg"));
+          if (dmgs.length === 0) {
             throw new Error(`No *.dmg installer found in ${dmgDir}`);
           }
+
+          // The updater archive is named after the product only (ContextHUD.app.tar.gz) on both
+          // architectures, so give it a unique per-arch name before the publish job merges them.
+          const updaterName = fs.existsSync(appDir)
+            ? fs.readdirSync(appDir).find((name) => name.endsWith(".app.tar.gz"))
+            : undefined;
+          if (!updaterName || !fs.existsSync(path.join(appDir, `${updaterName}.sig`))) {
+            throw new Error(`No signed *.app.tar.gz updater bundle found in ${appDir}`);
+          }
+          const version = JSON.parse(fs.readFileSync("apps/desktop/src-tauri/tauri.conf.json", "utf8")).version;
+          const arch = target.startsWith("aarch64") ? "aarch64" : "x64";
+          const updaterOut = `ContextHUD_${version}_${arch}.app.tar.gz`;
 
           const outDir = "dist-macos";
           fs.rmSync(outDir, { recursive: true, force: true });
           fs.mkdirSync(outDir, { recursive: true });
-          for (const file of entries.sort()) {
+          for (const file of dmgs) {
             fs.copyFileSync(path.join(dmgDir, file), path.join(outDir, file));
           }
+          fs.copyFileSync(path.join(appDir, updaterName), path.join(outDir, updaterOut));
+          fs.copyFileSync(path.join(appDir, `${updaterName}.sig`), path.join(outDir, `${updaterOut}.sig`));
           console.log(`Collected macOS (${target}) assets: ${fs.readdirSync(outDir).join(", ")}`);
           EOF
 
@@ -372,6 +389,32 @@ jobs:
             throw new Error(`Missing macOS Intel .dmg in downloaded assets: ${entries.join(", ")}`);
           }
 
+          // In-app updater payloads: the NSIS installer on Windows, the .app.tar.gz on macOS.
+          const updaterFiles = {
+            "windows-x86_64": winX64Installer,
+            "windows-aarch64": winArm64Installer,
+            "darwin-aarch64": entries.find((name) => name.endsWith(".app.tar.gz") && /aarch64/i.test(name)),
+            "darwin-x86_64": entries.find((name) => name.endsWith(".app.tar.gz") && /x64/i.test(name)),
+          };
+          const platforms = {};
+          for (const [platform, file] of Object.entries(updaterFiles)) {
+            if (!file) {
+              throw new Error(`Missing ${platform} updater bundle in downloaded assets: ${entries.join(", ")}`);
+            }
+            const sigPath = path.join(downloadedDir, `${file}.sig`);
+            if (!fs.existsSync(sigPath)) {
+              throw new Error(`Missing ${platform} updater signature ${file}.sig`);
+            }
+            const signature = fs.readFileSync(sigPath, "utf8").trim();
+            if (!signature) {
+              throw new Error(`Empty ${platform} updater signature ${file}.sig`);
+            }
+            platforms[platform] = {
+              signature,
+              url: `https://github.com/${repo}/releases/download/${tagName}/${encodeURIComponent(file)}`,
+            };
+          }
+
           const assetsDir = "release-assets";
           const metaDir = "release-meta";
           fs.rmSync(assetsDir, { recursive: true, force: true });
@@ -384,11 +427,13 @@ jobs:
           }
 
           const releaseUrl = `https://github.com/${repo}/releases/tag/${tagName}`;
+          // `version`, `notes` and `url` are also read by v0.3.2 / v0.3.3 clients for their update notice.
           const latestManifest = {
             version,
             notes: rawNotes,
             pub_date: new Date().toISOString(),
             url: releaseUrl,
+            platforms,
           };
           fs.writeFileSync(
             path.join(assetsDir, "latest.json"),
@@ -430,6 +475,8 @@ jobs:
             "```",
             "",
             "On first launch, grant one-time **Accessibility** access in **System Settings -> Privacy & Security -> Accessibility** so ContextHUD can read T3 Code's composer bounds passively without modifying T3 Code.",
+            "",
+            "Already on ContextHUD 0.3.4 or later? Click **Update** in the tray menu or Settings to update in place.",
             "",
             "### What's New",
             "",

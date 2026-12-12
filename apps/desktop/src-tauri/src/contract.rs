@@ -128,6 +128,7 @@ pub struct UpdateStatus {
     pub checked_at: Option<u64>,
     pub error: Option<String>,
     pub min_shim_version: Option<u32>,
+    pub progress: Option<u8>,
 }
 
 impl UpdateStatus {
@@ -142,12 +143,21 @@ impl UpdateStatus {
             checked_at: None,
             error: None,
             min_shim_version: None,
+            progress: None,
         }
     }
 
     #[must_use]
     pub fn has_pending_update(&self) -> bool {
-        self.phase == "available" || self.phase == "staged"
+        self.phase == "available" || self.phase == "staged" || self.is_installing()
+    }
+
+    #[must_use]
+    pub fn is_installing(&self) -> bool {
+        matches!(
+            self.phase.as_str(),
+            "downloading" | "installing" | "restarting"
+        )
     }
 }
 

@@ -274,6 +274,7 @@ export async function mountDesktopOverlay(container: HTMLElement): Promise<void>
     checkedAt: null,
     error: null,
     minShimVersion: null,
+    progress: null,
   };
 
   let popoverMode: PopoverMode = "none";

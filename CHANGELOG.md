@@ -2,6 +2,12 @@
 
 All notable changes to ContextHUD are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.4] - 2026-12-12
+
+- The **Update** button in the tray menu and Settings now updates ContextHUD in one click on Windows (x64 and ARM64) and macOS (Apple Silicon and Intel): it downloads the new version from GitHub Releases, verifies its signature, installs it, and restarts, with live download, install, and restart progress.
+- If an update fails, ContextHUD shows the error and offers the release page as a manual fallback. The startup check stays passive and never downloads or installs anything without a click.
+- Releases now publish signed updater files and a `latest.json` covering all four platforms.
+
 ## [0.3.3] - 2026-12-11
 
 - Added a native Windows ARM64 (`aarch64-pc-windows-msvc`) installer (`ContextHUD_0.3.3_arm64-setup.exe`) for Snapdragon and Surface Pro devices alongside the existing Windows x64 installer, with full CI testing and signed build provenance attestations.

@@ -67,6 +67,7 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
     checkedAt: null,
     error: null,
     minShimVersion: null,
+    progress: null,
   };
 
   let openId = 0;
@@ -521,6 +522,15 @@ export async function mountPopoverView(container: HTMLElement): Promise<void> {
       updateStatus = { ...updateStatus, phase: "checking", error: null };
       if (!renderUpdateSectionInPlace()) renderPopover(false);
       void invoke<UpdateStatus>("check_for_updates")
+        .then((next) => {
+          updateStatus = next;
+          if (!renderUpdateSectionInPlace()) renderPopover(false);
+        })
+        .catch(() => {});
+    } else if (action === "install-update") {
+      updateStatus = { ...updateStatus, phase: "downloading", progress: null, error: null };
+      if (!renderUpdateSectionInPlace()) renderPopover(false);
+      void invoke<UpdateStatus>("install_update")
         .then((next) => {
           updateStatus = next;
           if (!renderUpdateSectionInPlace()) renderPopover(false);

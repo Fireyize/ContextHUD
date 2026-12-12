@@ -85,13 +85,17 @@ function isUpdateFeatured(status: UpdateStatus): boolean {
   return (
     status.phase === "available" ||
     status.phase === "downloading" ||
+    status.phase === "installing" ||
+    status.phase === "restarting" ||
     status.phase === "staged" ||
     status.phase === "updated"
   );
 }
 
 export function updatePhaseToStatusMark(phase: UpdateStatus["phase"]): StatusMarkState {
-  if (phase === "checking" || phase === "downloading") return "running";
+  if (phase === "checking" || phase === "downloading" || phase === "installing" || phase === "restarting") {
+    return "running";
+  }
   if (phase === "up_to_date" || phase === "updated" || phase === "staged") return "done";
   if (phase === "error" || phase === "shim_required") return "failed";
   return "pending";
@@ -427,6 +431,16 @@ export function renderSubagentsSideDock(
   `;
 }
 
+/** Short progress label while an update downloads, installs and relaunches; null otherwise. */
+export function updateProgressLabel(status: UpdateStatus): string | null {
+  if (status.phase === "downloading") {
+    return status.progress === null ? "Downloading…" : `Downloading… ${status.progress}%`;
+  }
+  if (status.phase === "installing") return "Installing…";
+  if (status.phase === "restarting") return "Restarting…";
+  return null;
+}
+
 export function renderUpdateJumpCue(status: UpdateStatus): string {
   if (status.phase === "available" && status.latestVersion) {
     return `<button class="update-jump-pill" type="button" data-action="scroll-to-updates"><span class="update-jump-dot" aria-hidden="true"></span><span class="update-jump-text">v${escapeHtml(status.latestVersion)} is ready</span><span class="update-jump-hint">Scroll to update ${LUCIDE_ICONS.arrowDown}</span></button>`;
@@ -437,6 +451,7 @@ export function renderUpdateJumpCue(status: UpdateStatus): string {
 export function renderUpdateSection(status: UpdateStatus): string {
   const featured = isUpdateFeatured(status);
   const markState = updatePhaseToStatusMark(status.phase);
+  const progressLabel = updateProgressLabel(status);
   let subText = "";
   let tone = "";
   let inlineActionHtml = "";
@@ -454,14 +469,17 @@ export function renderUpdateSection(status: UpdateStatus): string {
   } else if (status.phase === "available" && status.latestVersion) {
     subText = `v${status.latestVersion} is ready`;
     tone = "ok";
-    ctaActionHtml = `<button class="update-cta-btn" type="button" data-action="open-external" data-url="${escapeHtml(status.releaseUrl ?? `${GITHUB_URL}/releases/latest`)}">${LUCIDE_ICONS.download}<span>Download v${escapeHtml(status.latestVersion)}</span></button>`;
-  } else if (status.phase === "downloading") {
-    subText = status.latestVersion ? `Updating to v${status.latestVersion}…` : "Updating…";
-    ctaActionHtml = `<button class="update-cta-btn" type="button" disabled><span class="update-cta-spin" aria-hidden="true">${LUCIDE_ICONS.refresh}</span><span>Updating…</span></button>`;
+    ctaActionHtml = `<button class="update-cta-btn" type="button" data-action="install-update">${LUCIDE_ICONS.download}<span>Update to v${escapeHtml(status.latestVersion)}</span></button>`;
+  } else if (progressLabel) {
+    subText = status.latestVersion ? `Updating to v${status.latestVersion}` : "Updating";
+    ctaActionHtml = `<button class="update-cta-btn" type="button" disabled><span class="update-cta-spin" aria-hidden="true">${LUCIDE_ICONS.refresh}</span><span>${escapeHtml(progressLabel)}</span></button>`;
   } else if (status.phase === "error") {
     subText = status.error || "Update check failed";
     tone = "err";
     inlineActionHtml = `<button class="update-btn" type="button" data-action="check-update">${LUCIDE_ICONS.refresh}<span>Retry</span></button>`;
+    if (status.releaseUrl) {
+      ctaActionHtml = `<button class="update-cta-btn" type="button" data-action="open-external" data-url="${escapeHtml(status.releaseUrl)}">${LUCIDE_ICONS.arrowUpRight}<span>Open release page</span></button>`;
+    }
   }
 
   const subHtml = subText

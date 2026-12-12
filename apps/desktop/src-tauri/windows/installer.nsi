@@ -462,14 +462,22 @@ SectionEnd
 Var LaunchArgs
 
 Function .onInstSuccess
-  ${If} $PassiveMode = 1
+  ${If} $UpdateMode = 1
+    ; In-app update (`/UPDATE /R`): relaunch the new version quietly in the tray.
+    ; The previous launch arguments are dropped so `--just-installed` from the
+    ; first run never reopens the finish card after an update.
+    ${GetOptions} $CMDLINE "/R" $LaunchArgs
+    ${IfNot} ${Errors}
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+    ${EndIf}
+  ${ElseIf} $PassiveMode = 1
   ${OrIf} ${Silent}
     ${GetOptions} $CMDLINE "/R" $LaunchArgs
     ${IfNot} ${Errors}
       ${GetOptions} $CMDLINE "/ARGS" $LaunchArgs
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$LaunchArgs"
     ${EndIf}
-  ${ElseIf} $UpdateMode <> 1
+  ${Else}
     ; Normal interactive install: launch ContextHUD with --just-installed so it
     ; opens the sleek dark in-app finish card while running in the system tray.
     nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--just-installed"

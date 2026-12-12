@@ -157,6 +157,7 @@ export async function mountWelcomeCard(container: HTMLElement): Promise<void> {
       checkedAt: null,
       error: null,
       minShimVersion: null,
+      progress: null,
     },
   };
 

@@ -8,7 +8,7 @@ import {
   type TrayMenuState,
   type UpdateStatus,
 } from "./contract.js";
-import { escapeHtml } from "./hudShared.js";
+import { escapeHtml, updateProgressLabel } from "./hudShared.js";
 import { LUCIDE_ICONS } from "./icons.js";
 
 function statusVisual(state: TrayMenuState): {
@@ -17,6 +17,10 @@ function statusVisual(state: TrayMenuState): {
 } {
   if (state.updateStatus.phase === "checking") {
     return { tone: "checking", subtitle: "Checking for updates…" };
+  }
+  const progressLabel = updateProgressLabel(state.updateStatus);
+  if (progressLabel) {
+    return { tone: "update", subtitle: `Updating · ${progressLabel}` };
   }
   if (state.paused) {
     return { tone: "paused", subtitle: "Overlay paused" };
@@ -52,14 +56,26 @@ function renderUpdateRow(status: UpdateStatus): string {
       </button>
     `;
   }
-  if ((phase === "available" || phase === "staged") && status.latestVersion) {
-    const url = status.releaseUrl ?? `${GITHUB_URL}/releases/latest`;
+  const progressLabel = updateProgressLabel(status);
+  if (progressLabel) {
+    const target = status.latestVersion ? ` to v${escapeHtml(status.latestVersion)}` : "";
     return `
-      <button class="tray-item" type="button" data-action="open-release" data-url="${escapeHtml(url)}" data-tone="ok">
+      <button class="tray-item" type="button" data-tone="checking" disabled>
+        <span class="tray-item-icon is-spinning">${LUCIDE_ICONS.refreshMd}</span>
+        <span class="tray-item-copy">
+          <span class="tray-item-label">${escapeHtml(progressLabel)}</span>
+          <span class="tray-item-sub">Updating${target}</span>
+        </span>
+      </button>
+    `;
+  }
+  if ((phase === "available" || phase === "staged") && status.latestVersion) {
+    return `
+      <button class="tray-item" type="button" data-action="install-update" data-tone="ok">
         <span class="tray-item-icon">${LUCIDE_ICONS.downloadMd}</span>
         <span class="tray-item-copy">
-          <span class="tray-item-label">Update available</span>
-          <span class="tray-item-sub">Download v${escapeHtml(status.latestVersion)}</span>
+          <span class="tray-item-label">Update to v${escapeHtml(status.latestVersion)}</span>
+          <span class="tray-item-sub">Installs and restarts ContextHUD</span>
         </span>
         <span class="tray-pill-badge num">v${escapeHtml(status.latestVersion)}</span>
       </button>
@@ -78,6 +94,17 @@ function renderUpdateRow(status: UpdateStatus): string {
   }
   if (phase === "error") {
     const errText = status.error || "Unable to reach GitHub";
+    const releaseRow = status.releaseUrl
+      ? `
+      <button class="tray-item" type="button" data-action="open-release" data-url="${escapeHtml(status.releaseUrl)}">
+        <span class="tray-item-icon">${LUCIDE_ICONS.downloadMd}</span>
+        <span class="tray-item-copy">
+          <span class="tray-item-label">Open release page</span>
+          <span class="tray-item-sub">Download the installer manually</span>
+        </span>
+      </button>
+    `
+      : "";
     return `
       <button class="tray-item" type="button" data-action="check-updates" data-tone="err">
         <span class="tray-item-icon">${LUCIDE_ICONS.alertCircle}</span>
@@ -86,6 +113,7 @@ function renderUpdateRow(status: UpdateStatus): string {
           <span class="tray-item-sub" title="${escapeHtml(errText)}">${escapeHtml(errText)}</span>
         </span>
       </button>
+      ${releaseRow}
     `;
   }
   return `
@@ -189,6 +217,7 @@ export async function mountTrayMenu(container: HTMLElement): Promise<void> {
       checkedAt: null,
       error: null,
       minShimVersion: null,
+      progress: null,
     },
   };
 
@@ -250,6 +279,18 @@ export async function mountTrayMenu(container: HTMLElement): Promise<void> {
       };
       render();
       void invoke<UpdateStatus>("check_for_updates")
+        .then((next) => {
+          state = { ...state, updateStatus: next };
+          render();
+        })
+        .catch(() => {});
+    } else if (action === "install-update") {
+      state = {
+        ...state,
+        updateStatus: { ...state.updateStatus, phase: "downloading", progress: null, error: null },
+      };
+      render();
+      void invoke<UpdateStatus>("install_update")
         .then((next) => {
           state = { ...state, updateStatus: next };
           render();

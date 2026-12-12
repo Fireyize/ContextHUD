@@ -494,6 +494,8 @@ fn format_tooltip(
 ) -> &'static str {
     if update.phase == "checking" {
         "ContextHUD - Checking for updates…"
+    } else if update.is_installing() {
+        "ContextHUD - Updating…"
     } else if paused {
         "ContextHUD - Paused"
     } else if !accessibility_trusted {

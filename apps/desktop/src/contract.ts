@@ -1,4 +1,4 @@
-export const CONTEXTHUD_VERSION = "0.3.3";
+export const CONTEXTHUD_VERSION = "0.3.4";
 export const GITHUB_URL = "https://github.com/Fireyize/ContextHUD";
 
 export const EVENT_PANE_UPDATE = "contexthud:pane-update";
@@ -152,6 +152,8 @@ export type UpdatePhase =
   | "up_to_date"
   | "available"
   | "downloading"
+  | "installing"
+  | "restarting"
   | "staged"
   | "updated"
   | "shim_required"
@@ -166,6 +168,7 @@ export interface UpdateStatus {
   readonly checkedAt: number | null;
   readonly error: string | null;
   readonly minShimVersion: number | null;
+  readonly progress: number | null;
 }
 
 export interface PanePayload {

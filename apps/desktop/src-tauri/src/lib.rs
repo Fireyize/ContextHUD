@@ -203,6 +203,12 @@ fn check_for_updates(app: AppHandle) -> UpdateStatus {
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
+fn install_update(app: AppHandle) -> UpdateStatus {
+    updater::install_update(&app)
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
 fn get_tray_state(app: AppHandle) -> TrayMenuState {
     tray::current_state(&app)
 }
@@ -268,9 +274,14 @@ fn close_welcome_card(app: AppHandle) {
 fn quit_app(app: AppHandle) {
     let app_inner = app.clone();
     let _ = app.run_on_main_thread(move || {
-        app_inner.state::<ShutdownCoordinator>().begin(&app_inner);
+        begin_shutdown(&app_inner);
         app_inner.exit(0);
     });
+}
+
+/// Stops background loops and removes the tray and overlay windows before the process exits.
+pub(crate) fn begin_shutdown(app: &AppHandle) {
+    app.state::<ShutdownCoordinator>().begin(app);
 }
 
 #[tauri::command]
@@ -414,6 +425,7 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(OverlayState::default())
         .manage(SettingsStore::open_default())
         .manage(TrayState::default())
@@ -470,6 +482,7 @@ pub fn run() {
             set_overlay_paused,
             get_update_status,
             check_for_updates,
+            install_update,
             get_tray_state,
             toggle_autostart,
             toggle_pause,
@@ -487,7 +500,7 @@ pub fn run() {
 
     app.run(move |app_handle, event| {
         if let RunEvent::Exit = event {
-            app_handle.state::<ShutdownCoordinator>().begin(app_handle);
+            begin_shutdown(app_handle);
         }
     });
 }
